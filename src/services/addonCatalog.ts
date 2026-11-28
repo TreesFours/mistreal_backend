@@ -79,6 +79,22 @@ export const getAddonCatalog = (): AddonDefinition[] => [
         priceUsd: process.env.ADDON_ZERNIO_ADS_PRICE_USD || '4.99',
         playProductId: process.env.ADDON_ZERNIO_ADS_PLAY_PRODUCT_ID || 'addon_zernio_ads_monthly',
         stripePriceId: process.env.ADDON_ZERNIO_ADS_STRIPE_PRICE_ID || null
+    },
+    {
+        // Per-advert flag, not a subscription like the others above — see
+        // Advert.isFlash/flashPurchasedAt in advertRoutes.ts. Visibility
+        // window is computed, not stored: holidayService.ts checks the
+        // posting business's own country (resolved from lat/lon) against
+        // that country's real public holidays, so "a week before, through a
+        // week after" is location-aware rather than one fixed global
+        // calendar. Price is a placeholder, same as every other new addon
+        // in this catalog — change the env var once a real number is set.
+        id: 'flash_ads',
+        label: 'Holiday Flash Placement',
+        description: 'Puts this advert in the scrolling top-of-app flash bar during the holiday season in your business\'s own location.',
+        priceUsd: process.env.ADDON_FLASH_ADS_PRICE_USD || '9.99',
+        playProductId: process.env.ADDON_FLASH_ADS_PLAY_PRODUCT_ID || 'addon_flash_ads_per_advert',
+        stripePriceId: process.env.ADDON_FLASH_ADS_STRIPE_PRICE_ID || null
     }
 ];
 

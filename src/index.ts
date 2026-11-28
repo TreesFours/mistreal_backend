@@ -57,6 +57,7 @@ import { ZERNIO_SUBSCRIBED_EVENTS } from './services/webhookService';
 import userRoutes from './routes/userRoutes';
 import { validate, chatSchema, socialActionSchema, userSettingsSchema } from './middleware/validationMiddleware';
 import { getOrCreateUserInternal } from './utils/userResolver';
+import { checkChatRateLimit } from './utils/chatRateLimiter';
 import { getStoredMedia } from './utils/mediaStore';
 import aiProviderRoutes from './routes/aiProviderRoutes';
 import emergencyRoutes from './routes/emergencyRoutes';
@@ -307,6 +308,24 @@ app.post('/api/chat', upload.fields([{ name: 'images', maxCount: 5 }, { name: 'a
     confirmArchRender = confirmArchRender === true || confirmArchRender === 'true';
 
     const user = await getOrCreateUserInternal(deviceId, firebaseUid);
+
+    // Nothing capped general chat usage before this — a single free-tier
+    // device could make unlimited requests against the shared app-key
+    // Gemini/OpenRouter/HuggingFace/Pollinations quota. BYOK is exempt
+    // (the user's own key/quota). See chatRateLimiter.ts for the numbers.
+    const hasAiPro = deviceId ? await hasAddon(String(deviceId), 'ai_pro') : false;
+    const rateLimit = checkChatRateLimit(deviceId, hasAiPro, !!user?.byokEnabled);
+    if (rateLimit.blocked) {
+        // 200, not 429 — every other error in this route (and most of this
+        // backend) reports failure via {success:false, error} in a 200 body,
+        // not an HTTP error status. The Android client's retry-on-429 logic
+        // (AiRepository.kt) keys off the literal substring "429"/"RATE_LIMIT"
+        // in response.error, which is reserved for the upstream AI
+        // provider's own rate limit — a real 4xx here would throw an
+        // HttpException instead of reaching that logic as a normal
+        // ChatResponse at all.
+        return res.status(200).json({ success: false, error: rateLimit.message, rateLimited: true });
+    }
 
     if (!prompt && !files?.audio) {
         return res.status(400).json({ success: false, error: 'Prompt or audio is required' });

@@ -26,6 +26,17 @@ export class Advert extends Model {
     public category!: string;
     public imageUrl!: string | null;
     public status!: string; // 'active' | 'sold' | 'removed'
+    // Gated on the 'flash_ads' add-on (see addonCatalog.ts) — puts this
+    // advert in the Market screen's scrolling flash bar, but only while
+    // isWithinHolidayWindow(countryCode) says so (holidayService.ts).
+    // Visibility is computed live from countryCode + today's date, never
+    // stored as an explicit start/end — holidays differ by location.
+    public isFlash!: boolean;
+    // ISO 3166-1 alpha-2 — resolved once from the posting business's own
+    // lat/lon via getWeatherData() (same free OpenWeather response field
+    // User.lastKnownCountry already uses), cached here rather than
+    // re-resolved on every flash-window check.
+    public countryCode!: string | null;
     public createdAt!: Date;
 }
 
@@ -38,6 +49,8 @@ Advert.init({
     category: { type: DataTypes.STRING, allowNull: false },
     imageUrl: { type: DataTypes.STRING, allowNull: true },
     status: { type: DataTypes.STRING, defaultValue: 'active' },
+    isFlash: { type: DataTypes.BOOLEAN, defaultValue: false },
+    countryCode: { type: DataTypes.STRING, allowNull: true },
     createdAt: { type: DataTypes.DATE, defaultValue: DataTypes.NOW }
 }, {
     sequelize,

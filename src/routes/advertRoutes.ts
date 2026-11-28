@@ -4,6 +4,9 @@ import { Advert } from '../models/Advert';
 import { Business } from '../models/businessModel';
 import { persistToStorage } from './adRoutes';
 import logger from '../utils/logger';
+import { hasAddon } from '../services/addonService';
+import { getWeatherData } from '../services/weatherService';
+import { isWithinHolidayWindow } from '../services/holidayService';
 
 const router = Router();
 
@@ -125,6 +128,106 @@ router.patch('/:id', async (req: Request, res: Response) => {
     } catch (e: any) {
         logger.error(`❌ PATCH /adverts/${req.params.id} error: ${e.message}`);
         res.status(200).json({ success: false, error: e.message });
+    }
+});
+
+// 🎉 Holiday flash placement — gated on the 'flash_ads' add-on (addonCatalog.ts).
+// Marks ONE advert for the scrolling flash bar; visibility is computed live
+// (isWithinHolidayWindow), never a stored start/end date, because holiday
+// season depends on the posting business's own location.
+router.post('/:id/flash', async (req: Request, res: Response) => {
+    try {
+        const { deviceId } = req.body;
+        if (!deviceId) return res.status(200).json({ success: false, error: 'deviceId is required' });
+
+        const advert = await Advert.findOne({ where: { id: req.params.id } });
+        if (!advert) return res.status(200).json({ success: false, error: 'Advert not found' });
+
+        const business = await Business.findOne({ where: { businessId: advert.businessId } });
+        if (!business || business.ownerDeviceId !== deviceId) {
+            return res.status(200).json({ success: false, error: 'Not authorized to update this advert' });
+        }
+
+        if (!(await hasAddon(deviceId, 'flash_ads'))) {
+            return res.status(200).json({ success: false, error: 'Holiday Flash Placement is a paid add-on — purchase it in Settings first.' });
+        }
+
+        // Resolved once, cached — getWeatherData's response already carries
+        // ISO 3166-1 alpha-2 (the same field User.lastKnownCountry uses),
+        // so no separate geocoding call is needed.
+        if (!advert.countryCode && business.latitude != null && business.longitude != null) {
+            const weather = await getWeatherData(business.latitude, business.longitude);
+            advert.countryCode = (weather as any)?.country || null;
+        }
+
+        advert.isFlash = true;
+        await advert.save();
+        res.json({ success: true, advert });
+    } catch (e: any) {
+        logger.error(`❌ POST /adverts/${req.params.id}/flash error: ${e.message}`);
+        res.status(200).json({ success: false, error: e.message });
+    }
+});
+
+router.delete('/:id/flash', async (req: Request, res: Response) => {
+    try {
+        const { deviceId } = req.body;
+        const advert = await Advert.findOne({ where: { id: req.params.id } });
+        if (!advert) return res.status(200).json({ success: false, error: 'Advert not found' });
+
+        const business = await Business.findOne({ where: { businessId: advert.businessId } });
+        if (!business || business.ownerDeviceId !== deviceId) {
+            return res.status(200).json({ success: false, error: 'Not authorized to update this advert' });
+        }
+
+        advert.isFlash = false;
+        await advert.save();
+        res.json({ success: true });
+    } catch (e: any) {
+        logger.error(`❌ DELETE /adverts/${req.params.id}/flash error: ${e.message}`);
+        res.status(200).json({ success: false, error: e.message });
+    }
+});
+
+// Only adverts currently inside their own location's holiday window — "a
+// few per day" is this cap, not a schedule; whatever's eligible right now
+// rotates through it. Separate from GET / above — flash ads never mix into
+// the normal listing, by design (they're a distinct scrolling-bar surface).
+const MAX_FLASH_ADS_SHOWN = parseInt(process.env.MAX_FLASH_ADS_SHOWN || '5', 10);
+
+router.get('/flash', async (_req: Request, res: Response) => {
+    try {
+        const candidates = await Advert.findAll({
+            where: { status: 'active', isFlash: true },
+            order: [['createdAt', 'DESC']],
+            limit: 50 // sanity cap before the holiday-window filter below
+        });
+
+        const eligible: any[] = [];
+        for (const advert of candidates) {
+            if (eligible.length >= MAX_FLASH_ADS_SHOWN) break;
+            if (await isWithinHolidayWindow(advert.countryCode)) eligible.push(advert);
+        }
+
+        const businessIds = [...new Set(eligible.map((a: any) => a.businessId))];
+        const businesses = await Business.findAll({ where: { businessId: { [Op.in]: businessIds } } });
+        const businessById = new Map(businesses.map((b: any) => [b.businessId, b]));
+
+        const items = eligible
+            .map((a: any) => {
+                const business = businessById.get(a.businessId);
+                if (!business) return null;
+                return {
+                    id: a.id, businessId: a.businessId, title: a.title, price: a.price,
+                    imageUrl: a.imageUrl, ownerName: business.ownerName || business.name
+                };
+            })
+            .filter((it: any) => it !== null);
+
+        res.json({ success: true, adverts: items });
+    } catch (e: any) {
+        logger.error(`❌ GET /adverts/flash error: ${e.message}`);
+        res.status(200).json({ success: false, adverts: [], error: e.message });
     }
 });
 
