@@ -178,6 +178,56 @@ const seedAirforceAssaultIfMissing = async () => {
     }
 };
 
+// "Play PS5/Xbox/high-end PC games on any phone" without us hosting any
+// cloud GPU infrastructure ourselves (which would be a real, ongoing
+// infra cost, and games we don't have publisher licensing for can't be
+// legally run through this app regardless of infra) — each of these opens
+// the cloud-gaming service's OWN web client in-app; the user logs in with
+// THEIR OWN existing subscription, same "bring your own account/key"
+// pattern this app already uses for AI (BYOK). We host nothing, stream
+// nothing, and pay nothing for this — it's a convenience shortcut, not a
+// managed service.
+const seedCloudGamingIfMissing = async () => {
+    // Deduped on title, not hostedSlug — these are sourceType 'external'
+    // (gameRoutes.ts's resolvePlayUrl ignores hostedSlug entirely for that
+    // type), so title is the honest identifier here, not a field that
+    // implies something these rows aren't.
+    const entries = [
+        {
+            title: 'GeForce Now',
+            description: 'Play your own PC game library in the cloud — requires your own Nvidia GeForce Now account/subscription. Not provided or billed by Mistreal.',
+            externalUrl: 'https://play.geforcenow.com/'
+        },
+        {
+            title: 'Xbox Cloud Gaming',
+            description: 'Stream Xbox games to your phone — requires your own Xbox Game Pass Ultimate subscription. Not provided or billed by Mistreal.',
+            externalUrl: 'https://www.xbox.com/play'
+        },
+        {
+            title: 'Amazon Luna',
+            description: 'Stream your Luna game library to your phone — requires your own Amazon Luna subscription. Not provided or billed by Mistreal.',
+            externalUrl: 'https://luna.amazon.com/'
+        }
+    ];
+    for (const entry of entries) {
+        try {
+            await Game.findOrCreate({
+                where: { title: entry.title },
+                defaults: {
+                    title: entry.title,
+                    description: entry.description,
+                    category: 'Cloud Gaming',
+                    sourceType: 'external',
+                    externalUrl: entry.externalUrl,
+                    thumbnailUrl: null
+                }
+            });
+        } catch (err: any) {
+            console.error(`❌ Cloud gaming catalog seed failed (${entry.title}):`, err.message);
+        }
+    }
+};
+
 // 🗄️ Database Connection
 const initDb = async () => {
     if (DATABASE_URL) {
@@ -210,6 +260,7 @@ const initDb = async () => {
             }
 
             await seedGamesIfEmpty();
+            await seedCloudGamingIfMissing();
         } catch (err: any) {
             console.error('❌ DB Init Failed:', err.message);
         }
