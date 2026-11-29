@@ -219,7 +219,8 @@ router.get('/flash', async (_req: Request, res: Response) => {
                 if (!business) return null;
                 return {
                     id: a.id, businessId: a.businessId, title: a.title, price: a.price,
-                    imageUrl: a.imageUrl, ownerName: business.ownerName || business.name
+                    imageUrl: a.imageUrl, ownerName: business.ownerName || business.name,
+                    ownerDeviceId: business.ownerDeviceId
                 };
             })
             .filter((it: any) => it !== null);
