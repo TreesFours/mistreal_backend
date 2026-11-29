@@ -229,7 +229,8 @@ export class IntelligenceService {
                     longitude: d.longitude,
                     severity: d.severity,
                     disasterType: d.type,
-                    magnitude: d.magnitude
+                    magnitude: d.magnitude,
+                    depthKm: d.depthKm
                 }
             }));
             if (items.length > 0) {
