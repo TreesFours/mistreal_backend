@@ -13,7 +13,7 @@
   #hpBar { height: 100%; width: 100%; background: #3ddc6a; transition: width 0.15s; }
   #fuelBar { height: 100%; width: 100%; background: #3dc4ff; transition: width 0.15s; }
   #btnCol { pointer-events: auto; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
-  #pilotBtn, #weaponBtn { pointer-events: auto; background: rgba(0,0,0,0.5); color: #fff; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; }
+  #pilotBtn, #weaponBtn, #stickStyleBtn { pointer-events: auto; background: rgba(0,0,0,0.5); color: #fff; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; }
   #stageBanner { position: fixed; top: 40%; left: 0; right: 0; text-align: center; color: #fff; font-size: 26px; font-weight: 800; text-shadow: 0 2px 8px rgba(0,0,0,0.9); letter-spacing: 0.04em; z-index: 10; pointer-events: none; opacity: 0; transition: opacity 0.4s; }
   #rearWarning { position: fixed; top: 46%; left: 0; right: 0; text-align: center; color: #ff4d4d; font-size: 15px; font-weight: 800; letter-spacing: 0.08em; text-shadow: 0 2px 6px rgba(0,0,0,0.9); z-index: 10; pointer-events: none; opacity: 0; transition: opacity 0.2s; animation: none; }
   #rearWarning.show { opacity: 1; animation: rearPulse 0.6s infinite; }
@@ -40,6 +40,7 @@
   <div id="btnCol">
     <button id="pilotBtn">PILOT: ACE</button>
     <button id="weaponBtn">WPN: GUN</button>
+    <button id="stickStyleBtn">STICK: CLASSIC</button>
   </div>
 </div>
 <div id="stageBanner"></div>
@@ -63,15 +64,13 @@
  * flies alongside you in the flight stages is a lightweight scripted
  * helper (periodic auto-damage to the nearest enemy), not real AI.
  *
- * Four stages, one continuous session:
- *   1. Betrayal (ground) — the squad's last stand after a teammate leaked
- *      your position to the enemy.
- *   2. Ground Defense (ground) — hold the line against falling drones/mines.
- *   3. Flight Combat (first-person) — waves of fighters, some in formation,
- *      some diving in from behind.
- *   4. Base Assault (first-person) — tanks (some armored, missile-only),
- *      then the final boss.
- * Every stage ends in its own boss fight.
+ * Endless: each cleared segment (a wave of enemies + a boss) rolls a new
+ * theme at random from a 15-entry pool (6 ground-combat, 9 first-person
+ * flight-combat — see THEME_POOL below) and keeps going, no immediate
+ * repeat, difficulty creeping up each loop. Only death or running out of
+ * fuel ends a run — there's no finish line. The pool (and the joystick's
+ * visual presets, also below) can both grow via a sibling config.json in
+ * this same folder without redeploying this file.
  */
 (function () {
   "use strict";
@@ -369,6 +368,45 @@
   joyZone.addEventListener("touchend", resetJoy);
   joyZone.addEventListener("touchcancel", resetJoy);
 
+  // ---------- Joystick visual presets (cosmetic only — never touches the
+  // touch/movement logic above) — server-extensible, see the fetch() near
+  // the bottom of this script for how a sibling config.json can add more
+  // without redeploying this file at all. ----------
+  const DEFAULT_JOYSTICK_PRESETS = [
+    { id: "classic", label: "CLASSIC", stickBg: "rgba(255,255,255,0.18)", stickBorder: "rgba(255,255,255,0.5)", knobBg: "rgba(255,255,255,0.75)" },
+    { id: "neon", label: "NEON", stickBg: "rgba(61,196,255,0.15)", stickBorder: "rgba(61,196,255,0.85)", knobBg: "rgba(61,196,255,0.9)" },
+    { id: "military", label: "MILITARY", stickBg: "rgba(90,120,60,0.25)", stickBorder: "rgba(140,180,90,0.75)", knobBg: "rgba(160,200,100,0.85)" },
+    { id: "minimal", label: "MINIMAL", stickBg: "transparent", stickBorder: "rgba(255,255,255,0.3)", knobBg: "rgba(255,255,255,0.55)" }
+  ];
+  let joystickPresets = DEFAULT_JOYSTICK_PRESETS.slice();
+  let joystickPresetIndex = 0;
+  const stickStyleBtn = document.getElementById("stickStyleBtn");
+
+  function applyJoystickPreset() {
+    const p = joystickPresets[joystickPresetIndex];
+    stick.style.background = p.stickBg;
+    stick.style.borderColor = p.stickBorder;
+    knob.style.background = p.knobBg;
+    stickStyleBtn.textContent = "STICK: " + p.label;
+    try { localStorage.setItem("afa_joystick_preset", p.id); } catch (e) {}
+  }
+  // Restores last choice (including one only added via server config, since
+  // presets are merged in before this runs) — falls back to index 0 quietly
+  // if the stored id no longer exists in the current list.
+  try {
+    const savedId = localStorage.getItem("afa_joystick_preset");
+    if (savedId) {
+      const idx = joystickPresets.findIndex((p) => p.id === savedId);
+      if (idx >= 0) joystickPresetIndex = idx;
+    }
+  } catch (e) {}
+  stickStyleBtn.addEventListener("click", () => {
+    ensureAudio();
+    joystickPresetIndex = (joystickPresetIndex + 1) % joystickPresets.length;
+    applyJoystickPreset();
+  });
+  applyJoystickPreset();
+
   let firing = false;
   const fireZone = document.getElementById("fireZone");
   fireZone.addEventListener("touchstart", (e) => { ensureAudio(); firing = true; e.preventDefault(); }, { passive: false });
@@ -389,29 +427,60 @@
     if (["ArrowUp", "ArrowDown"].includes(e.key)) joy.dy = 0;
   });
 
-  // ---------- Stage machine ----------
-  const gameState = { stage: 1, phase: "playing", wave: 0, waveTimer: 0 };
-  const WAVES_PER_STAGE = { 1: 4, 2: 5, 3: 5, 4: 0 }; // stage 4's enemies are the pre-placed tanks, not timed waves
-  const GROUND_THEMES = {
-    1: {
-      fog: 0x3a1010, bg: 0x2a0d0d, ground: 0x241010, ambient: 0xff9977,
-      label: "STAGE 1 · BETRAYAL", banner: "HOLD THE RIDGE — SOMETHING'S WRONG",
-      bossName: "BREACH COMMANDER", bossColor: 0x8a1a1a
-    },
-    2: {
-      fog: 0x0b1030, bg: 0x0b1030, ground: 0x15213d, ambient: 0x8899cc,
-      label: "STAGE 2 · GROUND DEFENSE", banner: "GROUND DEFENSE — HOLD THE LINE",
-      bossName: "SIEGE WALKER", bossColor: 0x5a4a2a
-    }
-  };
-  let betrayalRevealed = false;
+  // ---------- Stage machine (ENDLESS) ----------
+  // Was 4 fixed story stages ending in a win screen — now a continuous run:
+  // every cleared segment (waves + boss) rolls a new theme from the pool
+  // below (no immediate repeat) and keeps going, difficulty creeping up
+  // with each loop. The only way a run ends now is death or running out of
+  // fuel — there's no "Base Destroyed" finish line anymore.
+  const gameState = { phase: "playing", wave: 0, waveTimer: 0, loop: 0, mode: null };
+
+  // 6 ground + 9 flight = 15, per the brief. "Season/weather" here means
+  // fog/sky/lighting color variation (same honest limitation the original
+  // 2-theme version already had) — not a real rain/snow particle sim, which
+  // would be a much bigger lift than a palette swap.
+  const DEFAULT_THEME_POOL = [
+    { id: "breach", mode: "ground", fog: 0x3a1010, bg: 0x2a0d0d, ground: 0x241010, ambient: 0xff9977, label: "BREACH SECTOR", banner: "HOLD THE RIDGE", bossName: "BREACH COMMANDER", bossColor: 0x8a1a1a },
+    { id: "siege", mode: "ground", fog: 0x0b1030, bg: 0x0b1030, ground: 0x15213d, ambient: 0x8899cc, label: "SIEGE LINE", banner: "GROUND DEFENSE — HOLD THE LINE", bossName: "SIEGE WALKER", bossColor: 0x5a4a2a },
+    { id: "autumn_ground", mode: "ground", fog: 0x5a3a1a, bg: 0x3a2410, ground: 0x4a3018, ambient: 0xffaa55, label: "AUTUMN FRONT", banner: "DIG IN — AUTUMN OFFENSIVE", bossName: "HARVEST REAPER", bossColor: 0x8a5a1a },
+    { id: "snow_ground", mode: "ground", fog: 0xcfe0ff, bg: 0xaac4e6, ground: 0xdde8f5, ambient: 0xeef5ff, label: "FROSTLINE", banner: "WHITEOUT — HOLD POSITION", bossName: "FROST WALKER", bossColor: 0x7a9ac0 },
+    { id: "night_ground", mode: "ground", fog: 0x05050a, bg: 0x02020a, ground: 0x0a0a14, ambient: 0x334466, label: "BLACKOUT ZONE", banner: "NIGHT RAID — NO LIGHTS", bossName: "NIGHT STALKER", bossColor: 0x1a1a2a },
+    { id: "desert_ground", mode: "ground", fog: 0xd2a35a, bg: 0xc4904a, ground: 0xb8864a, ambient: 0xffd27a, label: "DUNE FRONT", banner: "SANDSTORM INBOUND", bossName: "DUNE CRAWLER", bossColor: 0x9a7030 },
+    { id: "dusk_flight", mode: "flight", fog: 0x1a2550, bg: 0x1a2550, ambient: 0xaabbff, label: "DUSK PATROL", banner: "WHEELS UP — WATCH YOUR SIX", bossName: "INTERCEPTOR ACE", bossColor: 0xaa2a88 },
+    { id: "storm_flight", mode: "flight", fog: 0x2a2a3a, bg: 0x1a1a28, ambient: 0x6677aa, label: "STORM FRONT", banner: "TURBULENCE — HOLD STEADY", bossName: "STORM RIDER", bossColor: 0x4a4a6a },
+    { id: "arctic_flight", mode: "flight", fog: 0xd8ecff, bg: 0xb8d8f5, ambient: 0xeaf6ff, label: "ARCTIC SKIES", banner: "ICE FIELDS BELOW", bossName: "ARCTIC FOX", bossColor: 0x88b8d8 },
+    { id: "sunset_flight", mode: "flight", fog: 0x552a1a, bg: 0x6a2a1a, ambient: 0xff8855, label: "SUNSET RUN", banner: "GOLDEN HOUR — EYES SHARP", bossName: "CRIMSON HAWK", bossColor: 0xaa3322 },
+    { id: "night_flight", mode: "flight", fog: 0x05050f, bg: 0x02020a, ambient: 0x223355, label: "MIDNIGHT SORTIE", banner: "NIGHT SORTIE — NVGS ON", bossName: "SHADOW ACE", bossColor: 0x111122 },
+    { id: "monsoon_flight", mode: "flight", fog: 0x2a3a3a, bg: 0x1a2a2a, ambient: 0x55aaaa, label: "MONSOON RUN", banner: "HEAVY RAIN — REDUCED VIS", bossName: "TYPHOON ACE", bossColor: 0x2a5a5a },
+    { id: "volcanic_flight", mode: "flight", fog: 0x3a1010, bg: 0x2a0808, ambient: 0xff6633, label: "VOLCANIC RIDGE", banner: "ASH CLOUDS — ENGINE STRAIN", bossName: "MAGMA WING", bossColor: 0xaa2200 },
+    { id: "dawn_flight", mode: "flight", fog: 0xffd9a0, bg: 0xffe0b0, ambient: 0xffe8c0, label: "DAWN STRIKE", banner: "FIRST LIGHT — MOVE OUT", bossName: "DAWN RAIDER", bossColor: 0xcc8833 },
+    { id: "base_flight", mode: "flight", fog: 0x331a1a, bg: 0x331a1a, ambient: 0xffaa88, label: "BASE ASSAULT", banner: "FINAL APPROACH — BASE ASSAULT", bossName: "WARBIRD PRIME", bossColor: 0x8a1a1a, tanks: true }
+  ];
+  // Server-extensible: a sibling theme-pool.json (or joystickPresets, see
+  // below) in this same static folder can ADD entries without touching this
+  // file or redeploying — see the fetch() near the bottom of this script.
+  let THEME_POOL = DEFAULT_THEME_POOL.slice();
+  let lastThemeId = null;
+
+  function pickNextTheme() {
+    let theme;
+    do { theme = THEME_POOL[Math.floor(Math.random() * THEME_POOL.length)]; } while (THEME_POOL.length > 1 && theme.id === lastThemeId);
+    lastThemeId = theme.id;
+    return theme;
+  }
+
+  // Gentle, uncapped creep — a few more waves and a bit more enemy bite
+  // each loop, rather than a hard difficulty wall.
+  function wavesForLoop() { return 4 + Math.floor(gameState.loop / 2); }
+  function difficultyScale() { return 1 + gameState.loop * 0.08; }
+
   let triggeredAmbushes = new Set();
   let bossSpawnedThisStage = false;
   let wingman = null;
+  let currentTheme = null;
 
   let ground = null;
-  function buildGroundStage(stageNum) {
-    const theme = GROUND_THEMES[stageNum];
+  function buildGroundStage(theme) {
     scene.children.length = 0;
     scene.add(new THREE.AmbientLight(theme.ambient, 0.7));
     sun = new THREE.DirectionalLight(0xffffff, 0.9);
@@ -435,50 +504,38 @@
     camera.position.set(0, 4.2, 7);
   }
 
-  function buildFlightStage() {
+  function buildFlightStage(theme) {
     scene.children.length = 0;
-    scene.add(new THREE.AmbientLight(0xaabbff, 0.8));
+    scene.add(new THREE.AmbientLight(theme.ambient, 0.8));
     sun = new THREE.DirectionalLight(0xffffff, 0.9);
     sun.position.set(20, 40, 10);
     scene.add(sun);
-    scene.fog = new THREE.Fog(0x1a2550, 20, 140);
-    scene.background = new THREE.Color(0x1a2550);
+    scene.fog = new THREE.Fog(theme.fog, 20, 140);
+    scene.background = new THREE.Color(theme.bg);
 
     player.x = 0; player.y = 0; player.z = 0;
     player.mesh = makePlaneMesh();
     player.mesh.visible = false; // first-person: cockpit view, own plane not rendered
     scene.add(player.mesh);
+
+    // Some flight themes (tanks:true) also scatter shootable ground targets
+    // below, same as the original Base Assault stage — half armored (gun
+    // just clangs off, only the missile damages them).
+    if (theme.tanks) {
+      for (let i = 0; i < 6; i++) {
+        const armored = i % 2 === 1;
+        const tank = new THREE.Mesh(
+          new THREE.BoxGeometry(1.4, 0.9, 2),
+          new THREE.MeshStandardMaterial({ color: armored ? 0x333333 : 0x5a4a2a })
+        );
+        tank.position.set((Math.random() - 0.5) * 16, -6, -20 - i * 14);
+        scene.add(tank);
+        enemies.push({ mesh: tank, kind: "tank", armored, hp: (armored ? 30 : 20) * difficultyScale(), vel: new THREE.Vector3(0, 0, 0.04), scoreValue: armored ? 220 : 150 });
+      }
+    }
   }
 
   let boss = null;
-  function buildBaseAssaultStage() {
-    scene.children.length = 0;
-    scene.add(new THREE.AmbientLight(0xffaa88, 0.75));
-    sun = new THREE.DirectionalLight(0xffffff, 0.9);
-    sun.position.set(20, 40, 10);
-    scene.add(sun);
-    scene.fog = new THREE.Fog(0x331a1a, 20, 150);
-    scene.background = new THREE.Color(0x331a1a);
-
-    player.x = 0; player.y = 0; player.z = 0;
-    player.mesh = makePlaneMesh();
-    player.mesh.visible = false; // first-person: cockpit view, own plane not rendered
-    scene.add(player.mesh);
-
-    // Tanks/forts scattered below — visible, shootable targets while flying
-    // over. Half are armored: the default gun just clangs off them, only
-    // the missile actually damages them.
-    for (let i = 0; i < 6; i++) {
-      const armored = i % 2 === 1;
-      const tank = new THREE.Mesh(
-        new THREE.BoxGeometry(1.4, 0.9, 2),
-        new THREE.MeshStandardMaterial({ color: armored ? 0x333333 : 0x5a4a2a })
-      );
-      tank.position.set((Math.random() - 0.5) * 16, -6, -20 - i * 14);
-      scene.add(tank);
-      enemies.push({ mesh: tank, kind: "tank", armored, hp: armored ? 30 : 20, vel: new THREE.Vector3(0, 0, 0.04), scoreValue: armored ? 220 : 150 });
-    }
-  }
 
   function removeWingman() { if (wingman) { scene.remove(wingman.mesh); wingman = null; } }
   function spawnWingman() {
@@ -489,30 +546,35 @@
     wingman = { mesh, fireCooldown: 1.0 };
   }
 
-  function enterStage(stage) {
-    gameState.stage = stage;
+  function enterSegment() {
+    const theme = pickNextTheme();
+    currentTheme = theme;
+    gameState.mode = theme.mode;
     gameState.wave = 0;
     gameState.phase = "playing";
     gameState.waveTimer = 0;
     bossSpawnedThisStage = false;
-    betrayalRevealed = false;
     triggeredAmbushes = new Set();
     boss = null;
     enemies.length = 0; bullets.length = 0; explosions.length = 0;
     removeWingman();
     player.hp = player.maxHp;
     player.fuel = player.maxFuel;
-    fuelBarWrap.style.display = (stage === 3 || stage === 4) ? "block" : "none";
+    fuelBarWrap.style.display = theme.mode === "flight" ? "block" : "none";
     updateHud();
-    if (stage === 1) { buildGroundStage(1); stageLabel.textContent = GROUND_THEMES[1].label; showBanner(GROUND_THEMES[1].banner); }
-    if (stage === 2) { buildGroundStage(2); stageLabel.textContent = GROUND_THEMES[2].label; showBanner(GROUND_THEMES[2].banner); }
-    if (stage === 3) { buildFlightStage(); stageLabel.textContent = "STAGE 3 · FLIGHT COMBAT"; showBanner("WHEELS UP — WATCH YOUR SIX"); spawnWingman(); }
-    if (stage === 4) { buildBaseAssaultStage(); stageLabel.textContent = "STAGE 4 · BASE ASSAULT"; showBanner("FINAL APPROACH — BASE ASSAULT"); spawnWingman(); }
+    stageLabel.textContent = theme.label + " · RUN " + (gameState.loop + 1);
+    showBanner(theme.banner);
+    if (theme.mode === "ground") {
+      buildGroundStage(theme);
+    } else {
+      buildFlightStage(theme);
+      spawnWingman();
+    }
   }
 
-  function advanceStage() {
-    if (gameState.stage < 4) enterStage(gameState.stage + 1);
-    else endGame(true);
+  function advanceSegment() {
+    gameState.loop++;
+    enterSegment();
   }
 
   // ---------- Enemy spawning per stage ----------
@@ -567,26 +629,25 @@
     }
   }
 
-  function spawnBoss(stageNum) {
+  // theme-driven, not stage-number-driven — any of the 15 (or any added via
+  // server config) can spawn an appropriately-styled boss. hp/score scale
+  // with gameState.loop via difficultyScale() so bosses keep pace with the
+  // endless run instead of staying static forever.
+  function spawnBoss(theme) {
     const mesh = new THREE.Group();
-    let hp, scoreVal, name, mode, pos;
-    if (stageNum === 1) {
-      mesh.add(new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.6, 2.6), new THREE.MeshStandardMaterial({ color: GROUND_THEMES[1].bossColor })));
-      pos = new THREE.Vector3(0, 1.2, -3); hp = 50; scoreVal = 400; name = GROUND_THEMES[1].bossName; mode = "ground";
-    } else if (stageNum === 2) {
-      mesh.add(new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.8, 3), new THREE.MeshStandardMaterial({ color: GROUND_THEMES[2].bossColor })));
-      pos = new THREE.Vector3(0, 1.2, -3); hp = 55; scoreVal = 450; name = GROUND_THEMES[2].bossName; mode = "ground";
-    } else if (stageNum === 3) {
-      mesh.add(new THREE.Mesh(new THREE.ConeGeometry(0.8, 2.4, 6), new THREE.MeshStandardMaterial({ color: 0xaa2a88 })));
-      pos = new THREE.Vector3(0, 0, -50); hp = 45; scoreVal = 480; name = "INTERCEPTOR ACE"; mode = "flight";
+    const scale = difficultyScale();
+    let hp, scoreVal, pos;
+    if (theme.mode === "ground") {
+      mesh.add(new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.7, 2.8), new THREE.MeshStandardMaterial({ color: theme.bossColor })));
+      pos = new THREE.Vector3(0, 1.2, -3); hp = 52 * scale; scoreVal = 420;
     } else {
-      mesh.add(new THREE.Mesh(new THREE.BoxGeometry(3, 1.4, 5), new THREE.MeshStandardMaterial({ color: 0x8a1a1a })));
-      pos = new THREE.Vector3(0, 1, -50); hp = 60; scoreVal = 600; name = "WARBIRD PRIME"; mode = "flight";
+      mesh.add(new THREE.Mesh(new THREE.ConeGeometry(0.8, 2.4, 6), new THREE.MeshStandardMaterial({ color: theme.bossColor })));
+      pos = new THREE.Vector3(0, 0, -50); hp = 48 * scale; scoreVal = 480;
     }
     mesh.position.copy(pos);
     scene.add(mesh);
-    boss = { mesh, hp, maxHp: hp, t: 0, mode, scoreVal, name };
-    showBanner(name + " INBOUND", 2200);
+    boss = { mesh, hp, maxHp: hp, t: 0, mode: theme.mode, scoreVal: Math.round(scoreVal * scale), name: theme.bossName };
+    showBanner(theme.bossName + " INBOUND", 2200);
   }
 
   function killBoss() {
@@ -594,12 +655,30 @@
     explode(boss.mesh.position.clone(), 0xffaa33);
     scene.remove(boss.mesh);
     boss = null;
-    advanceStage();
+    advanceSegment();
   }
+
+  // ---------- Server-extensible config ----------
+  // Best-effort only — every default above already works fully offline;
+  // this just ADDS more joystick styles / themes when config.json (same
+  // static folder, deployed independently of this HTML file) defines them,
+  // so "more through the server" means dropping a new JSON file, not a
+  // code change or app update. Silently does nothing if the fetch fails,
+  // the file doesn't exist yet, or the device has no connection.
+  fetch("config.json").then((r) => r.json()).then((cfg) => {
+    if (Array.isArray(cfg.joystickPresets)) {
+      const seen = new Set(joystickPresets.map((p) => p.id));
+      cfg.joystickPresets.forEach((p) => { if (p && p.id && !seen.has(p.id)) joystickPresets.push(p); });
+    }
+    if (Array.isArray(cfg.themes)) {
+      const seenThemes = new Set(THEME_POOL.map((t) => t.id));
+      cfg.themes.forEach((t) => { if (t && t.id && !seenThemes.has(t.id)) THEME_POOL.push(t); });
+    }
+  }).catch(() => { /* no config.json yet, or offline — defaults stand */ });
 
   // ---------- Main loop ----------
   const clock = new THREE.Clock();
-  enterStage(1);
+  enterSegment();
 
   function tick() {
     requestAnimationFrame(tick);
@@ -608,8 +687,8 @@
 
     const pilot = activePilot();
     const moveSpeed = 7 * pilot.speed * dt;
-    const onGround = gameState.stage === 1 || gameState.stage === 2;
-    const inFlight = gameState.stage === 3 || gameState.stage === 4;
+    const onGround = gameState.mode === "ground";
+    const inFlight = gameState.mode === "flight";
 
     // --- Player movement, per stage ---
     if (onGround) {
@@ -657,25 +736,22 @@
 
     // --- Enemy spawning cadence ---
     gameState.waveTimer -= dt;
-    if (onGround && gameState.wave < WAVES_PER_STAGE[gameState.stage]) {
+    const wavesNeededThisSegment = wavesForLoop();
+    if (onGround && gameState.wave < wavesNeededThisSegment) {
       if (gameState.waveTimer <= 0) {
-        gameState.waveTimer = 0.85;
+        gameState.waveTimer = Math.max(0.4, 0.85 - gameState.loop * 0.02); // creeps faster with loop count
         spawnGroundEnemy();
       }
-      if (gameState.stage === 1 && !betrayalRevealed && gameState.wave >= 2) {
-        betrayalRevealed = true;
-        showBanner("COMMS INTERCEPT: KANE SOLD OUR COORDINATES", 2600);
-      }
-    } else if (gameState.stage === 3 && gameState.wave < WAVES_PER_STAGE[3]) {
+    } else if (inFlight && gameState.wave < wavesNeededThisSegment) {
       if (gameState.waveTimer <= 0) {
-        gameState.waveTimer = 1.0;
+        gameState.waveTimer = Math.max(0.5, 1.0 - gameState.loop * 0.02);
         const fromBehind = Math.random() < 0.4; // intensified rear-attack chance
         if (Math.random() < 0.35) spawnFlightSquadron(fromBehind);
         else spawnFlightEnemy(fromBehind);
       }
       // Guaranteed rear-ambush spikes at set checkpoints, on top of the
       // random chance above — makes sure rear attacks actually recur
-      // several times per stage instead of only maybe happening.
+      // several times per segment instead of only maybe happening.
       if ((gameState.wave === 2 || gameState.wave === 4) && !triggeredAmbushes.has(gameState.wave)) {
         triggeredAmbushes.add(gameState.wave);
         spawnFlightSquadron(true);
@@ -757,7 +833,7 @@
         explode(en.mesh.position.clone(), 0xffaa33);
         damagePlayer(45, "Mid-Air Collision");
         removeEnemy(i);
-        if (onGround || gameState.stage === 3) gameState.wave++;
+        if (onGround || inFlight) gameState.wave++;
         continue;
       }
 
@@ -772,7 +848,7 @@
       // were dodged rather than shot).
       if (!en.fromBehind && dz < -40) {
         removeEnemy(i);
-        if (gameState.stage === 3) gameState.wave++; // dodged clean — still counts as cleared
+        if (inFlight) gameState.wave++; // dodged clean — still counts as cleared
         continue;
       }
 
@@ -794,20 +870,19 @@
             addScore(en.scoreValue);
             explode(en.mesh.position.clone(), en.kind === "tank" ? 0x8a6a3a : 0xffaa33);
             removeEnemy(i);
-            if (onGround || gameState.stage === 3) gameState.wave++;
+            if (onGround || inFlight) gameState.wave++;
           }
           break;
         }
       }
     }
 
-    // --- Boss, once each stage's regular enemies are cleared ---
+    // --- Boss, once this segment's regular enemies are cleared ---
     if (!boss && !bossSpawnedThisStage) {
-      const wavesNeeded = WAVES_PER_STAGE[gameState.stage];
-      const wavesDone = wavesNeeded === 0 ? true : gameState.wave >= wavesNeeded;
+      const wavesDone = gameState.wave >= wavesNeededThisSegment;
       if (wavesDone && enemies.length === 0) {
         bossSpawnedThisStage = true;
-        spawnBoss(gameState.stage);
+        spawnBoss(currentTheme);
       }
     }
     if (boss) {
