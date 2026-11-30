@@ -27,7 +27,13 @@ Game.init({
     description: { type: DataTypes.TEXT, allowNull: true },
     thumbnailUrl: { type: DataTypes.STRING, allowNull: true },
     category: { type: DataTypes.STRING, allowNull: true },
-    sourceType: { type: DataTypes.ENUM('external', 'hosted'), allowNull: false },
+    // Was a native Postgres ENUM -- confirmed the real reason
+    // seedAirforceAssaultIfMissing() never actually landed its row on the
+    // live DB: Postgres enum types can't gain a new allowed value through
+    // ALTER TYPE inside a transaction the way sync({alter:true}) runs it,
+    // so every 'hosted' insert kept silently failing. Plain STRING has no
+    // such migration hazard for whatever sourceType value gets added next.
+    sourceType: { type: DataTypes.STRING, allowNull: false },
     externalUrl: { type: DataTypes.STRING, allowNull: true },
     hostedSlug: { type: DataTypes.STRING, allowNull: true },
     isActive: { type: DataTypes.BOOLEAN, defaultValue: true }
