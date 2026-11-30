@@ -409,7 +409,11 @@ export const generatePollinationsImage = async (prompt: string): Promise<AiRespo
 export const generateHuggingFaceImage = async (prompt: string, token?: string): Promise<AiResponse> => {
     try {
         const hfToken = token || process.env.HUGGINGFACE_API_KEY;
-        const hfUrl = 'https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell';
+        // Hugging Face retired api-inference.huggingface.co for their unified
+        // "Inference Providers" router — confirmed directly (the old host no
+        // longer resolves in DNS at all; this one does, and 401s without a
+        // token exactly as expected rather than failing to connect).
+        const hfUrl = 'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell';
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (hfToken) headers['Authorization'] = `Bearer ${hfToken}`;
 
@@ -444,7 +448,8 @@ export const generateHuggingFaceImage = async (prompt: string, token?: string): 
  */
 export const generateHuggingFaceVideo = async (prompt: string, token?: string): Promise<AiResponse> => {
     const hfToken = token || process.env.HUGGINGFACE_API_KEY;
-    const hfUrl = 'https://api-inference.huggingface.co/models/damo-vilab/text-to-video-ms-1.7b';
+    // Same retired-host fix as generateHuggingFaceImage above.
+    const hfUrl = 'https://router.huggingface.co/hf-inference/models/damo-vilab/text-to-video-ms-1.7b';
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (hfToken) headers['Authorization'] = `Bearer ${hfToken}`;
 
