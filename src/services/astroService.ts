@@ -146,6 +146,34 @@ function getMoonPhaseName(date: Date): string {
     return "Waning Crescent";
 }
 
+// 🖼️ NASA Images API — free, keyless, real photos/renders for virtually
+// every planet, moon, and named asteroid/comet NASA has ever published
+// about. The one thing JPL Horizons itself can never supply (see
+// getJplObserverData below). Picks the first image result for a plain
+// name search — good enough for "a real photo of this body," not curated
+// for "the single best/most iconic" one.
+const imageCache = new Map<string, { url: string | null; cachedAt: number }>();
+const IMAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // bodies don't get new photos hourly
+
+const getBodyImage = async (bodyName: string): Promise<string | null> => {
+    const cached = imageCache.get(bodyName);
+    if (cached && Date.now() - cached.cachedAt < IMAGE_CACHE_TTL_MS) return cached.url;
+
+    try {
+        const response = await axios.get('https://images-api.nasa.gov/search', {
+            params: { q: bodyName, media_type: 'image' },
+            timeout: 8000
+        });
+        const items = response.data?.collection?.items || [];
+        const url = items[0]?.links?.[0]?.href || null;
+        imageCache.set(bodyName, { url, cachedAt: Date.now() });
+        return url;
+    } catch (e: any) {
+        logger.warn(`⚠️ NASA Images API lookup failed for "${bodyName}": ${e.message}`);
+        return null;
+    }
+};
+
 export const getJplObserverData = async (bodyId: string, lat: number, lon: number) => {
     try {
         const moonAziAlt = bodyId === '301' ? null : await getMoonAziAlt(lat, lon);
@@ -163,7 +191,22 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
                 START_TIME: 'now',
                 STOP_TIME: 'now + 1 minute',
                 STEP_SIZE: '1m',
-                QUANTITIES: '1,4,19,20'
+                QUANTITIES: '1,4,19,20',
+                // Was fixed-width-regex parsed by hardcoded numeric-token
+                // index (numMatches[4], [6], [8]...) -- silently returning
+                // 0/N/A for every body, confirmed live. That approach is
+                // only ever as correct as the assumed column count/order,
+                // which depends on exactly which QUANTITIES were requested
+                // and isn't something this file had verified against a real
+                // response. CSV mode gives a real header row naming each
+                // column, so columns are found by label text instead of a
+                // guessed position -- robust to the exact column layout
+                // regardless of whether the QUANTITIES assumption above is
+                // right. Unverified against a live response from this
+                // sandbox (outbound to ssd.jpl.nasa.gov is network-blocked
+                // here, confirmed via a direct connection timeout) -- needs
+                // a real check once deployed, where Render can reach it.
+                CSV_FORMAT: 'YES'
             },
             timeout: 10000
         });
@@ -174,24 +217,38 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
         const lines = result.split('\n');
         let azimuth = 0, elevation = 0, distEarth = "N/A", distSun = "N/A";
 
-        for (let i = 0; i < lines.length; i++) {
-            if (lines[i].includes('$$SOE')) {
-                const dataLine = lines[i + 1] || '';
-                // Robust regex tokenization of numeric fields after timestamp
-                const cleanLine = dataLine.replace(/^\s*\d{4}-\w{3}-\d{2}\s+\d{2}:\d{2}\s*(\*m|\*|\s)?/, '').trim();
-                const numMatches = cleanLine.match(/[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?/g) || [];
+        const soeIndex = lines.findIndex((l: string) => l.includes('$$SOE'));
+        if (soeIndex > 0) {
+            // Horizons' CSV header is the line immediately before $$SOE,
+            // naming every column this response actually has -- read it
+            // directly instead of assuming a fixed column count/order.
+            const headerCols = lines[soeIndex - 1].split(',').map((c: string) => c.trim());
+            const dataCols = (lines[soeIndex + 1] || '').split(',').map((c: string) => c.trim());
 
-                if (numMatches.length >= 7) {
-                    // Index 4: Azimuth, Index 5: Elevation, Index 6: Delta (Earth AU), Index 8: Rho (Sun AU)
-                    azimuth = parseFloat(numMatches[4]) || 0;
-                    elevation = parseFloat(numMatches[5]) || 0;
-                    const deltaVal = parseFloat(numMatches[6]);
-                    const rhoVal = parseFloat(numMatches[8]);
-                    if (!isNaN(deltaVal)) distEarth = `${deltaVal.toFixed(3)} AU`;
-                    if (!isNaN(rhoVal)) distSun = `${rhoVal.toFixed(3)} AU`;
-                }
-                break;
-            }
+            const findCol = (...labelFragments: string[]) =>
+                headerCols.findIndex((h: string) => labelFragments.some(f => h.toLowerCase().includes(f.toLowerCase())));
+
+            const aziIdx = findCol('azi');
+            const elevIdx = findCol('elev');
+            // "delta" is Horizons' own label for observer(Earth)-to-target
+            // distance; "r" alone is too ambiguous to search for (matches
+            // "r.a." too), so heliocentric range is matched by its fuller
+            // label instead.
+            const deltaIdx = findCol('delta');
+            const rhoIdx = findCol('hel-range', 'helio', 'r_s');
+
+            const parseNum = (idx: number): number | null => {
+                if (idx < 0 || idx >= dataCols.length) return null;
+                const n = parseFloat(dataCols[idx]);
+                return isNaN(n) ? null : n;
+            };
+
+            azimuth = parseNum(aziIdx) ?? 0;
+            elevation = parseNum(elevIdx) ?? 0;
+            const deltaVal = parseNum(deltaIdx);
+            const rhoVal = parseNum(rhoIdx);
+            if (deltaVal !== null) distEarth = `${deltaVal.toFixed(3)} AU`;
+            if (rhoVal !== null) distSun = `${rhoVal.toFixed(3)} AU`;
         }
 
         let description = "";
@@ -273,6 +330,12 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
             category: 'asteroid'
         };
 
+        // JPL Horizons has no imagery endpoint at all — paired here with
+        // NASA's separate, free, keyless Images API instead, which actually
+        // does carry real photos/renders for most planets, moons, and named
+        // asteroids.
+        const imageUrl = await getBodyImage(meta.name);
+
         return {
             body: bodyId,
             name: meta.name,
@@ -287,9 +350,8 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
             // already summarizes — e.g. mass, mean radius, density, rotation
             // period — whatever Horizons actually published for this specific
             // body (varies by body type, can be empty for some asteroids).
-            // JPL Horizons has no imagery endpoint at all — there is no
-            // artwork/photo field this API can ever supply.
             physicalData,
+            imageUrl,
             relativeToMoon,
             status: elevation > 0 ? "Visible" : "Below Horizon"
         };
@@ -350,14 +412,23 @@ const getMoonAziAlt = async (lat: number, lon: number) => {
                 START_TIME: 'now',
                 STOP_TIME: 'now + 1 minute',
                 STEP_SIZE: '1m',
-                QUANTITIES: '4'
+                QUANTITIES: '4',
+                // Same fixed-position fragility as getJplObserverData above,
+                // same fix -- find columns by their real CSV header label.
+                CSV_FORMAT: 'YES'
             }
         });
         const lines = response.data.result.split('\n');
-        for (let i = 0; i < lines.length; i++) {
-            if (lines[i].includes('$$SOE')) {
-                const parts = lines[i+1].trim().split(/\s+/);
-                return { azimuth: parseFloat(parts[4]), elevation: parseFloat(parts[5]) };
+        const soeIndex = lines.findIndex((l: string) => l.includes('$$SOE'));
+        if (soeIndex > 0) {
+            const headerCols = lines[soeIndex - 1].split(',').map((c: string) => c.trim());
+            const dataCols = (lines[soeIndex + 1] || '').split(',').map((c: string) => c.trim());
+            const aziIdx = headerCols.findIndex((h: string) => h.toLowerCase().includes('azi'));
+            const elevIdx = headerCols.findIndex((h: string) => h.toLowerCase().includes('elev'));
+            const azimuth = parseFloat(dataCols[aziIdx]);
+            const elevation = parseFloat(dataCols[elevIdx]);
+            if (!isNaN(azimuth) && !isNaN(elevation)) {
+                return { azimuth, elevation };
             }
         }
     } catch (e: any) {
