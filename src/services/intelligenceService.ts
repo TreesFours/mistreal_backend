@@ -662,22 +662,38 @@ export class IntelligenceService {
             const randomSubject = subjects[Math.floor(Math.random() * subjects.length)];
             const randomOffset = Math.floor(Math.random() * 15);
 
+            // Was limit:3 with no readability check -- getReadableBookUrl
+            // silently fell back to OpenLibrary's bare catalog/metadata page
+            // (no actual book content) whenever a work had no scanned
+            // edition on Archive.org, which is most newer/copyrighted
+            // titles. The feed showed a real title either way, so this read
+            // as "populates fine, but clicking it isn't the real book" --
+            // confirmed exactly that. Over-fetching a wider candidate pool
+            // and keeping only ones that actually resolve to a real
+            // Archive.org scan means every novel shown is genuinely
+            // clickable, not a coin flip.
             const response = await axios.get(`https://openlibrary.org/subjects/${randomSubject}.json`, {
-                params: { limit: 3, offset: randomOffset },
+                params: { limit: 15, offset: randomOffset },
                 timeout: 10000
             });
             const works = response.data?.works || [];
-            const novels = await Promise.all(works.slice(0, 3).map(async (w: any) => {
+            const candidates = await Promise.all(works.map(async (w: any) => {
+                const url = await this.getReadableBookUrl(w.key);
+                return { w, url, isReadable: url.includes('archive.org/details/') };
+            }));
+            const readableOnly = candidates.filter(c => c.isReadable).slice(0, 3);
+
+            const novels = readableOnly.map(({ w, url }) => {
                 const authors = (w.authors || []).map((a: any) => a.name).join(', ') || 'Unknown Author';
                 return {
                     title: `[Novel] ${w.title}`,
                     description: `Author: ${authors}. Subject: ${randomSubject.replace('_', ' ')}.`,
-                    url: await this.getReadableBookUrl(w.key),
+                    url,
                     imageUrl: w.cover_id ? `https://covers.openlibrary.org/b/id/${w.cover_id}-M.jpg` : null,
                     source: 'OpenLibrary',
                     timestamp: new Date().toISOString()
                 };
-            }));
+            });
 
             if (novels.length > 0) {
                 // maxAgeDays=1 to match the daily gate above — today's picks

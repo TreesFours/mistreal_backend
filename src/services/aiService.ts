@@ -293,6 +293,16 @@ export const getAvailableModels = async () => {
         }];
     }
 
+    // "Gemini Image Edit" and the free DOMAIN_CONFIGS entries below were
+    // always listed with price:'Free' regardless of whether this server
+    // actually has a working Gemini key -- a free-tier user could see and
+    // pick an option that was guaranteed to fail with "...is not
+    // configured." every time, with no way to know why from the list
+    // itself. Both only ever hit geminiKeyForGeneration (never OpenRouter),
+    // so gate their presence in the catalog on that same key actually
+    // being set, the same thing that gates whether the call itself works.
+    const geminiConfigured = !!process.env.GEMINI_API_KEY;
+
     // 🎨 Free & Pro Generation models (Pollinations, Hugging Face, Imagen, Veo)
     models = [
         ...models,
@@ -362,7 +372,11 @@ export const getAvailableModels = async () => {
             price: cfg.requiresAddon ? 'PRO' : 'Free',
             capabilities: { text: true, imageGen: true, videoGen: false, voice: false }
         }))
-    ];
+    // Every entry above with provider:'google' calls geminiKeyForGeneration
+    // with no other path -- if that key isn't set, all of them (free and
+    // PRO alike) fail identically, so none belong in a catalog implying
+    // they're currently usable.
+    ].filter(m => m.provider !== 'google' || geminiConfigured);
 
     // Return the full catalog regardless of tier — isProOnly is metadata for the
     // client to lock/badge against, not a server-side visibility filter. The
