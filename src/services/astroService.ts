@@ -17,6 +17,18 @@ const toHorizonsDateTime = (date: Date): string => {
     return `${yyyy}-${mmm}-${dd} ${hh}:${mn}`;
 };
 
+// Horizons' CSV_FORMAT output puts a "****" banner line directly above
+// $$SOE, not the column header -- the real header (comma-separated column
+// labels) is the next non-banner line further up. Confirmed live: reading
+// lines[soeIndex-1] directly was grabbing that banner, so every label
+// lookup (azi/elev/delta/...) silently found nothing (-1) even once the
+// date-format fix made Horizons return real ephemeris rows.
+const findHorizonsHeaderIndex = (lines: string[], soeIndex: number): number => {
+    let i = soeIndex - 1;
+    while (i >= 0 && /^[\s*]*$/.test(lines[i])) i--;
+    return i;
+};
+
 /**
  * 🌙 Professional Astronomy Service
  * Fetches Moon phases and Planet positions using AstronomyAPI
@@ -242,15 +254,16 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
 
         const soeIndex = lines.findIndex((l: string) => l.includes('$$SOE'));
         if (soeIndex > 0) {
+            const headerIndex = findHorizonsHeaderIndex(lines, soeIndex);
             debugRaw = {
-                headerLine: lines[soeIndex - 1],
+                headerLine: lines[headerIndex],
                 dataLine: lines[soeIndex + 1],
                 soeIndex
             };
-            // Horizons' CSV header is the line immediately before $$SOE,
-            // naming every column this response actually has -- read it
-            // directly instead of assuming a fixed column count/order.
-            const headerCols = lines[soeIndex - 1].split(',').map((c: string) => c.trim());
+            // Horizons' CSV header is the nearest non-banner line above
+            // $$SOE, naming every column this response actually has --
+            // read it directly instead of assuming a fixed column count/order.
+            const headerCols = lines[headerIndex].split(',').map((c: string) => c.trim());
             const dataCols = (lines[soeIndex + 1] || '').split(',').map((c: string) => c.trim());
 
             const findCol = (...labelFragments: string[]) =>
@@ -464,7 +477,8 @@ const getMoonAziAlt = async (lat: number, lon: number) => {
         const lines = response.data.result.split('\n');
         const soeIndex = lines.findIndex((l: string) => l.includes('$$SOE'));
         if (soeIndex > 0) {
-            const headerCols = lines[soeIndex - 1].split(',').map((c: string) => c.trim());
+            const headerIndex = findHorizonsHeaderIndex(lines, soeIndex);
+            const headerCols = lines[headerIndex].split(',').map((c: string) => c.trim());
             const dataCols = (lines[soeIndex + 1] || '').split(',').map((c: string) => c.trim());
             const aziIdx = headerCols.findIndex((h: string) => h.toLowerCase().includes('azi'));
             const elevIdx = headerCols.findIndex((h: string) => h.toLowerCase().includes('elev'));
