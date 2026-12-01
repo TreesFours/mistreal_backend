@@ -221,20 +221,13 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
                 STOP_TIME: `'${toHorizonsDateTime(new Date(nowUtc.getTime() + 60_000))}'`,
                 STEP_SIZE: '1m',
                 QUANTITIES: '1,4,19,20',
-                // Was fixed-width-regex parsed by hardcoded numeric-token
-                // index (numMatches[4], [6], [8]...) -- silently returning
-                // 0/N/A for every body, confirmed live. That approach is
-                // only ever as correct as the assumed column count/order,
-                // which depends on exactly which QUANTITIES were requested
-                // and isn't something this file had verified against a real
-                // response. CSV mode gives a real header row naming each
-                // column, so columns are found by label text instead of a
-                // guessed position -- robust to the exact column layout
-                // regardless of whether the QUANTITIES assumption above is
-                // right. Unverified against a live response from this
-                // sandbox (outbound to ssd.jpl.nasa.gov is network-blocked
-                // here, confirmed via a direct connection timeout) -- needs
-                // a real check once deployed, where Render can reach it.
+                // CSV mode gives a real header row naming each column, so
+                // columns are found by label text instead of a guessed
+                // fixed position -- robust to whatever order QUANTITIES
+                // above actually comes back in. Verified live against a
+                // real response (confirmed real azimuth/elevation/distance
+                // values), including the header-row lookup in
+                // findHorizonsHeaderIndex above.
                 CSV_FORMAT: 'YES'
             },
             timeout: 10000
@@ -245,21 +238,10 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
 
         const lines = result.split('\n');
         let azimuth = 0, elevation = 0, distEarth = "N/A", distSun = "N/A";
-        // TEMPORARY — remove once the real column layout is confirmed and
-        // the parsing below is verified against it. Lets the raw response
-        // shape actually be inspected through our own reachable API,
-        // since this sandbox can't reach ssd.jpl.nasa.gov directly to
-        // check it any other way.
-        let debugRaw: any = undefined;
 
         const soeIndex = lines.findIndex((l: string) => l.includes('$$SOE'));
         if (soeIndex > 0) {
             const headerIndex = findHorizonsHeaderIndex(lines, soeIndex);
-            debugRaw = {
-                headerLine: lines[headerIndex],
-                dataLine: lines[soeIndex + 1],
-                soeIndex
-            };
             // Horizons' CSV header is the nearest non-banner line above
             // $$SOE, naming every column this response actually has --
             // read it directly instead of assuming a fixed column count/order.
@@ -272,11 +254,12 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
             const aziIdx = findCol('azi');
             const elevIdx = findCol('elev');
             // "delta" is Horizons' own label for observer(Earth)-to-target
-            // distance; "r" alone is too ambiguous to search for (matches
-            // "r.a." too), so heliocentric range is matched by its fuller
-            // label instead.
+            // distance. Heliocentric range's real label is just a bare "r"
+            // (confirmed live: "...Elev_(a-app),  r,  rdot,  delta,  deldot,")
+            // -- a substring search for "r" would wrongly match "R.A." first,
+            // so this needs an exact-token match instead of findCol's fuzzy one.
             const deltaIdx = findCol('delta');
-            const rhoIdx = findCol('hel-range', 'helio', 'r_s');
+            const rhoIdx = headerCols.findIndex((h: string) => h.trim().toLowerCase() === 'r');
 
             const parseNum = (idx: number): number | null => {
                 if (idx < 0 || idx >= dataCols.length) return null;
@@ -284,25 +267,12 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
                 return isNaN(n) ? null : n;
             };
 
-            debugRaw.foundIdx = { aziIdx, elevIdx, deltaIdx, rhoIdx };
             azimuth = parseNum(aziIdx) ?? 0;
             elevation = parseNum(elevIdx) ?? 0;
             const deltaVal = parseNum(deltaIdx);
             const rhoVal = parseNum(rhoIdx);
             if (deltaVal !== null) distEarth = `${deltaVal.toFixed(3)} AU`;
             if (rhoVal !== null) distSun = `${rhoVal.toFixed(3)} AU`;
-        } else {
-            // $$SOE genuinely isn't in the response at all -- the ephemeris
-            // table itself was never generated (not a parsing miss), so the
-            // real reason is likely stated somewhere in the text, probably
-            // not within the first 1500 chars (that's just OBJ_DATA for
-            // most bodies). Tail + total length instead of another blind
-            // head-only guess.
-            debugRaw = {
-                soeIndex,
-                resultLength: result.length,
-                tail: result.slice(-2000)
-            };
         }
 
         let description = "";
@@ -407,8 +377,7 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
             physicalData,
             imageUrl,
             relativeToMoon,
-            status: elevation > 0 ? "Visible" : "Below Horizon",
-            _debugRaw: debugRaw
+            status: elevation > 0 ? "Visible" : "Below Horizon"
         };
     } catch (e: any) {
         logger.error(`❌ JPL Observer Failure for body ${bodyId}: ${e.message}`);
