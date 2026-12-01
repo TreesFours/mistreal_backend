@@ -1,6 +1,22 @@
 import axios from 'axios';
 import logger from '../utils/logger';
 
+// JPL Horizons rejects the literal string 'now' for START_TIME/STOP_TIME
+// outright -- confirmed directly from a live response: "Cannot interpret
+// date. Type '?!' or try YYYY-MMM-DD {HH:MN} format." This was the actual
+// reason every celestial-vector lookup returned 0/N/A -- the ephemeris
+// table was never generated at all (not a parsing miss downstream of it),
+// since the request itself was malformed on every single call.
+const HORIZONS_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const toHorizonsDateTime = (date: Date): string => {
+    const yyyy = date.getUTCFullYear();
+    const mmm = HORIZONS_MONTHS[date.getUTCMonth()];
+    const dd = String(date.getUTCDate()).padStart(2, '0');
+    const hh = String(date.getUTCHours()).padStart(2, '0');
+    const mn = String(date.getUTCMinutes()).padStart(2, '0');
+    return `${yyyy}-${mmm}-${dd} ${hh}:${mn}`;
+};
+
 /**
  * 🌙 Professional Astronomy Service
  * Fetches Moon phases and Planet positions using AstronomyAPI
@@ -178,6 +194,7 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
     try {
         const moonAziAlt = bodyId === '301' ? null : await getMoonAziAlt(lat, lon);
 
+        const nowUtc = new Date();
         const response = await axios.get('https://ssd.jpl.nasa.gov/api/horizons.api', {
             params: {
                 format: 'json',
@@ -188,8 +205,8 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
                 CENTER: 'coord@399',
                 COORD_TYPE: 'GEODETIC',
                 SITE_COORD: `'${lon},${lat},0'`,
-                START_TIME: 'now',
-                STOP_TIME: 'now + 1 minute',
+                START_TIME: `'${toHorizonsDateTime(nowUtc)}'`,
+                STOP_TIME: `'${toHorizonsDateTime(new Date(nowUtc.getTime() + 60_000))}'`,
                 STEP_SIZE: '1m',
                 QUANTITIES: '1,4,19,20',
                 // Was fixed-width-regex parsed by hardcoded numeric-token
@@ -425,6 +442,7 @@ export const getNearEarthAsteroids = async (): Promise<any[]> => {
 
 const getMoonAziAlt = async (lat: number, lon: number) => {
     try {
+        const nowUtc = new Date();
         const response = await axios.get('https://ssd.jpl.nasa.gov/api/horizons.api', {
             params: {
                 format: 'json',
@@ -434,8 +452,8 @@ const getMoonAziAlt = async (lat: number, lon: number) => {
                 CENTER: 'coord@399',
                 COORD_TYPE: 'GEODETIC',
                 SITE_COORD: `'${lon},${lat},0'`,
-                START_TIME: 'now',
-                STOP_TIME: 'now + 1 minute',
+                START_TIME: `'${toHorizonsDateTime(nowUtc)}'`,
+                STOP_TIME: `'${toHorizonsDateTime(new Date(nowUtc.getTime() + 60_000))}'`,
                 STEP_SIZE: '1m',
                 QUANTITIES: '4',
                 // Same fixed-position fragility as getJplObserverData above,
