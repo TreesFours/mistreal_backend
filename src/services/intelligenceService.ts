@@ -256,7 +256,12 @@ export class IntelligenceService {
      */
     static async refreshSports() {
         try {
-            const apiKey = process.env.SPORTSDB_API_KEY || '3'; // '3' = TheSportsDB's public test key
+            // TheSportsDB permanently disabled the old '3' test key -- confirmed
+            // directly (it now 403s with "please use the new test key '123'"),
+            // which explains the live score feed being empty across every sport
+            // at once rather than a per-sport issue. Verified '123' actually
+            // returns real fixture data before switching to it.
+            const apiKey = process.env.SPORTSDB_API_KEY || '123';
             const today = new Date().toISOString().split('T')[0];
             const sports = ['Soccer', 'Basketball', 'American_Football', 'Baseball', 'Ice_Hockey'];
 

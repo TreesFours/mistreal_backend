@@ -302,7 +302,25 @@ const initDb = async () => {
                 console.error('❌ Failed to convert Games.sourceType off its enum type:', convErr.message);
             }
 
-            await sequelize.sync({ alter: true });
+            // sequelize.sync({alter:true}) across every model in one call
+            // needs enough Postgres shared-memory lock slots to hold every
+            // table/index/constraint it touches simultaneously -- confirmed
+            // directly from Render's runtime logs: "out of shared memory"
+            // aborted init right here, before ANY seed function below ever
+            // got a chance to run, on every single boot. That's a real
+            // max_locks_per_transaction ceiling, not something a retry or a
+            // bigger query fixes, and not something an app can raise on a
+            // managed Postgres instance. Syncing one model at a time keeps
+            // the peak simultaneous lock count to a single table's worth
+            // instead of the whole schema's, which is the actual lever
+            // available here.
+            for (const model of Object.values(sequelize.models)) {
+                try {
+                    await model.sync({ alter: true });
+                } catch (modelErr: any) {
+                    console.error(`❌ Sync failed for model ${model.name}:`, modelErr.message);
+                }
+            }
             console.log('✅ DB Initialized');
 
             await seedGamesIfEmpty();
