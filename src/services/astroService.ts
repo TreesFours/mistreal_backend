@@ -216,9 +216,20 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
 
         const lines = result.split('\n');
         let azimuth = 0, elevation = 0, distEarth = "N/A", distSun = "N/A";
+        // TEMPORARY — remove once the real column layout is confirmed and
+        // the parsing below is verified against it. Lets the raw response
+        // shape actually be inspected through our own reachable API,
+        // since this sandbox can't reach ssd.jpl.nasa.gov directly to
+        // check it any other way.
+        let debugRaw: any = undefined;
 
         const soeIndex = lines.findIndex((l: string) => l.includes('$$SOE'));
         if (soeIndex > 0) {
+            debugRaw = {
+                headerLine: lines[soeIndex - 1],
+                dataLine: lines[soeIndex + 1],
+                soeIndex
+            };
             // Horizons' CSV header is the line immediately before $$SOE,
             // naming every column this response actually has -- read it
             // directly instead of assuming a fixed column count/order.
@@ -243,12 +254,15 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
                 return isNaN(n) ? null : n;
             };
 
+            debugRaw.foundIdx = { aziIdx, elevIdx, deltaIdx, rhoIdx };
             azimuth = parseNum(aziIdx) ?? 0;
             elevation = parseNum(elevIdx) ?? 0;
             const deltaVal = parseNum(deltaIdx);
             const rhoVal = parseNum(rhoIdx);
             if (deltaVal !== null) distEarth = `${deltaVal.toFixed(3)} AU`;
             if (rhoVal !== null) distSun = `${rhoVal.toFixed(3)} AU`;
+        } else {
+            debugRaw = { soeIndex, resultSnippet: result.slice(0, 1500) };
         }
 
         let description = "";
@@ -353,7 +367,8 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
             physicalData,
             imageUrl,
             relativeToMoon,
-            status: elevation > 0 ? "Visible" : "Below Horizon"
+            status: elevation > 0 ? "Visible" : "Below Horizon",
+            _debugRaw: debugRaw
         };
     } catch (e: any) {
         logger.error(`❌ JPL Observer Failure for body ${bodyId}: ${e.message}`);
