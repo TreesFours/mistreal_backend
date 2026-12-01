@@ -228,6 +228,40 @@ const seedCloudGamingIfMissing = async () => {
     }
 };
 
+// "Pull apps from the Play Store list" -- there's no public API for a
+// third-party app to browse/embed Google's own catalog (the Play Developer
+// API manages YOUR OWN app's listing, not a search over everyone else's),
+// so this is the honest equivalent: curated rows whose externalUrl is a
+// real Play Store listing, opened via a system intent (see MainActivity.kt)
+// instead of our in-app WebView, which can't render Play Store's page
+// anyway. A new row here is how this list grows going forward -- same
+// server-driven, no-app-update-needed shape as every other game entry.
+const seedPlayStoreGamesIfMissing = async () => {
+    const entries = [
+        { title: 'Among Us', description: 'Find the impostor before the crew is wiped out.', packageId: 'com.innersloth.spacemafia' },
+        { title: 'Subway Surfers', description: 'Endless runner — dodge trains, grind rails, outrun the inspector.', packageId: 'com.kiloo.subwaysurf' },
+        { title: 'Candy Crush Saga', description: 'Match-three puzzle, thousands of levels.', packageId: 'com.king.candycrushsaga' },
+        { title: 'Clash of Clans', description: 'Build a village, train an army, raid other players.', packageId: 'com.supercell.clashofclans' }
+    ];
+    for (const entry of entries) {
+        try {
+            await Game.findOrCreate({
+                where: { title: entry.title },
+                defaults: {
+                    title: entry.title,
+                    description: entry.description,
+                    category: 'Play Store',
+                    sourceType: 'external',
+                    externalUrl: `https://play.google.com/store/apps/details?id=${entry.packageId}`,
+                    thumbnailUrl: null
+                }
+            });
+        } catch (err: any) {
+            console.error(`❌ Play Store catalog seed failed (${entry.title}):`, err.message);
+        }
+    }
+};
+
 // 🗄️ Database Connection
 const initDb = async () => {
     if (DATABASE_URL) {
@@ -273,6 +307,7 @@ const initDb = async () => {
 
             await seedGamesIfEmpty();
             await seedCloudGamingIfMissing();
+            await seedPlayStoreGamesIfMissing();
         } catch (err: any) {
             console.error('❌ DB Init Failed:', err.message);
         }
