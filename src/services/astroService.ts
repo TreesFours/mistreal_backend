@@ -262,7 +262,17 @@ export const getJplObserverData = async (bodyId: string, lat: number, lon: numbe
             if (deltaVal !== null) distEarth = `${deltaVal.toFixed(3)} AU`;
             if (rhoVal !== null) distSun = `${rhoVal.toFixed(3)} AU`;
         } else {
-            debugRaw = { soeIndex, resultSnippet: result.slice(0, 1500) };
+            // $$SOE genuinely isn't in the response at all -- the ephemeris
+            // table itself was never generated (not a parsing miss), so the
+            // real reason is likely stated somewhere in the text, probably
+            // not within the first 1500 chars (that's just OBJ_DATA for
+            // most bodies). Tail + total length instead of another blind
+            // head-only guess.
+            debugRaw = {
+                soeIndex,
+                resultLength: result.length,
+                tail: result.slice(-2000)
+            };
         }
 
         let description = "";
