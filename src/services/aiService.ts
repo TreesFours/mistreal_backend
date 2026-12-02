@@ -287,8 +287,13 @@ export const getAvailableModels = async () => {
     // Not part of the normal catalog path, so it's never what a user actually
     // sees day to day.
     if (models.length === 0) {
+        // Was 'meta-llama/llama-3.3-70b-instruct:free' -- confirmed live
+        // against OpenRouter's real /api/v1/models that this (and every
+        // other free Llama/deepseek-r1 variant previously hardcoded here
+        // and in the orModels cascade below) no longer exists; OpenRouter
+        // now only serves the paid version of this model.
         models = [{
-            id: 'meta-llama/llama-3.3-70b-instruct:free', name: 'Llama 3.3 70B (Free)', provider: 'openrouter',
+            id: 'google/gemma-4-31b-it:free', name: 'Gemma 4 31B (Free)', provider: 'openrouter',
             isProOnly: false, price: 'Free', capabilities: { text: true, imageGen: false, videoGen: false, voice: false }
         }];
     }
@@ -1084,12 +1089,18 @@ export const getAiResponse = async (
     // --- OpenRouter Standard Execution (With Failover) ---
     if (!openRouterKey) return { content: '', provider: activeProvider, success: false, error: "AI Key missing." };
 
+    // Every free Llama/deepseek-r1 candidate previously here (including the
+    // final 'google/gemini-2.0-flash-exp:free') was confirmed dead against
+    // OpenRouter's real live /api/v1/models -- the whole chain was retired,
+    // not just the last entry; a user hitting this surfaced "Mission
+    // Delayed: ... no longer available" with no working fallback at all.
+    // Replaced with models confirmed actually live right now via the same
+    // check, not another guess.
     const orModels = [
         activeProvider === 'dynamic' || activeProvider.includes('gemini-flash') ? 'google/gemini-2.0-flash-001' : activeProvider,
-        'meta-llama/llama-3.3-70b-instruct:free',
-        'meta-llama/llama-3.1-8b-instruct:free',
-        'deepseek/deepseek-r1:free',
-        'google/gemini-2.0-flash-exp:free'
+        'google/gemma-4-31b-it:free',
+        'nvidia/nemotron-3-ultra-550b-a55b:free',
+        'nvidia/nemotron-3.5-lightning:free'
     ];
 
     const orHistory = history.map((m: any) => ({ role: m.role, content: m.content }));
