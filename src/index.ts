@@ -23,6 +23,7 @@ import { getSocialSummary, createConnectSession, sendSocialAction } from './serv
 import { getWeatherData } from './services/weatherService';
 import { getDetailedAstroData } from './services/astroService';
 import { IntelligenceService } from './services/intelligenceService';
+import { getLiveDisasters } from './services/disasterService';
 import { getNearbyPlaces } from './services/discoveryService';
 import { User, DelayedAction, IntelligenceBuffer, Post } from './models/userModel'; // Post imported for Sequelize registration — table is created by sequelize.sync below
 import { PinnedIntel } from './models/PinnedIntel';
@@ -866,14 +867,33 @@ app.get('/api/config', async (req, res) => {
 // join/signaling happens over the '/watch' Socket.IO namespace.
 app.get('/api/watch/sessions', async (req, res) => {
     try {
-        const { contextType, contextId } = req.query;
+        const { contextType, contextId, hostDeviceId } = req.query;
         const where: any = { status: 'live' };
         if (contextType) where.contextType = contextType;
         if (contextId) where.contextId = contextId;
+        // Lets a profile screen check "is this specific person live right
+        // now" (the "WATCH LIVE BROADCAST" button) without needing to know
+        // the session id in advance -- previously only filterable by
+        // contextType/contextId, neither of which identifies a host.
+        if (hostDeviceId) where.hostDeviceId = hostDeviceId;
         const sessions = await WatchSession.findAll({ where, order: [['createdAt', 'DESC']] });
         res.json({ success: true, sessions });
     } catch (error: any) {
         res.status(200).json({ success: false, sessions: [], error: error.message });
+    }
+});
+
+// 🌋 Live disaster/hazard markers for the main tactical map -- getLiveDisasters()
+// (USGS earthquakes + GDACS) already existed and was already fetched server-side,
+// just only ever consumed internally by intelligenceService's /api/intel/feed.
+// This is a thin dedicated route so the map can pull just the hazard points
+// without fetching the much larger general intel feed to get them.
+app.get('/api/disasters/active', async (req, res) => {
+    try {
+        const disasters = await getLiveDisasters();
+        res.json({ success: true, disasters });
+    } catch (error: any) {
+        res.status(200).json({ success: false, disasters: [], error: error.message });
     }
 });
 
