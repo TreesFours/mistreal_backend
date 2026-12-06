@@ -952,7 +952,13 @@ setInterval(async () => {
     } catch (e) {
         console.error('❌ Global Intel Worker Error:', e);
     }
-}, 60 * 60 * 1000); // Hourly
+    // Was hourly -- refreshNews() alone makes ~7 NewsAPI calls per run,
+    // so hourly meant ~168 calls/day against NewsAPI's 100/day free-tier
+    // cap. Every call past that point 429s and is silently swallowed
+    // (caught by a bare logger.warn), which is what made sports/tech/
+    // science/entertainment just stop updating partway through the day.
+    // Every 4 hours keeps this at ~42 calls/day, comfortably under quota.
+}, 4 * 60 * 60 * 1000);
 
 setInterval(async () => {
     try {

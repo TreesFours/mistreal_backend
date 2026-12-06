@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { Op } from 'sequelize';
+import { Op, fn, col, literal } from 'sequelize';
 import logger from '../utils/logger';
 import { IntelligenceBuffer, User, SocialEvent } from '../models/userModel';
 import { PinnedIntel } from '../models/PinnedIntel';
@@ -313,23 +313,62 @@ export class IntelligenceService {
         const apiKey = process.env.NEWS_API_KEY;
         const allArticles: any[] = [];
 
-        // Shared across every tier below — one lookup, not one per tier.
-        const activeUser = await User.findOne({
-            where: { lastKnownCity: { [Op.ne]: null } },
-            order: [['lastLocationUpdate', 'DESC']]
-        });
+        // This is ONE shared buffer serving every user from one quota-capped
+        // NewsAPI key — there's no per-request budget for true per-user
+        // personalization, so the best available fix is making the single
+        // shared choice reflect the actual user base, not one arbitrary
+        // person. Was "whichever single user in the whole database moved
+        // most recently" (a genuinely different person could flip the
+        // country on every refresh); now it's the most common country among
+        // users who've been active in the last week, with a fallback to the
+        // single most-recent user if nobody qualifies (e.g. a near-empty DB).
+        // Two separate aggregations, not one grouped by (country, city)
+        // together -- grouping both at once can crown a small single city
+        // in a country with few total users over a genuinely more populous
+        // country whose users are just spread across several different
+        // cities (each individual city+country group undercounts the
+        // country's real total). Country first, then the most common city
+        // *within* that country.
+        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+        const countryTally = await User.findAll({
+            attributes: ['lastKnownCountry', [fn('COUNT', col('lastKnownCountry')), 'cnt']],
+            where: { lastKnownCountry: { [Op.ne]: null }, lastLocationUpdate: { [Op.gte]: sevenDaysAgo } },
+            group: ['lastKnownCountry'],
+            order: [[literal('cnt'), 'DESC']],
+            limit: 1,
+            raw: true
+        }) as any[];
+        let topCountry: string | null = countryTally[0]?.lastKnownCountry || null;
+        let topCity: string | null = null;
+        if (topCountry) {
+            const cityTally = await User.findAll({
+                attributes: ['lastKnownCity', [fn('COUNT', col('lastKnownCity')), 'cnt']],
+                where: { lastKnownCountry: topCountry, lastKnownCity: { [Op.ne]: null }, lastLocationUpdate: { [Op.gte]: sevenDaysAgo } },
+                group: ['lastKnownCity'],
+                order: [[literal('cnt'), 'DESC']],
+                limit: 1,
+                raw: true
+            }) as any[];
+            topCity = cityTally[0]?.lastKnownCity || null;
+        }
+        if (!topCountry) {
+            const fallbackUser = await User.findOne({
+                where: { lastKnownCity: { [Op.ne]: null } },
+                order: [['lastLocationUpdate', 'DESC']]
+            });
+            topCity = fallbackUser?.lastKnownCity || null;
+            topCountry = fallbackUser?.lastKnownCountry || null;
+        }
         // lastKnownCountry is ISO 3166-1 alpha-2 (userModel.ts) — NewsAPI wants
-        // it lowercase. This field existed and was already commented "used to
-        // localize news" but nothing ever actually read it; every NewsAPI call
-        // was hardcoded to 'us' regardless of the user's real country.
-        const countryCode = activeUser?.lastKnownCountry?.toLowerCase() || 'us';
+        // it lowercase.
+        const countryCode = topCountry?.toLowerCase() || 'us';
 
         // 🏙️ Tier 1/3: Local (city) — Google News RSS, keyless, 100% free.
         // Local/Country/World are the three tiers that must always populate,
         // independent of the topic categories (science/tech/entertainment/sport)
         // further below — see the 'local'/'country'/'world' category tags.
         try {
-            const city = activeUser?.lastKnownCity || 'World';
+            const city = topCity || 'World';
             const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(city)}&hl=en-US&gl=US&ceid=US:en`;
 
             const rssResponse = await axios.get(rssUrl, { timeout: 8000 });
@@ -432,11 +471,18 @@ export class IntelligenceService {
             // values (business/entertainment/general/health/science/sports/
             // technology), so this uses /v2/everything with a broad,
             // multi-faith query instead of the category param the topics
-            // above use. Deliberately not scoped to one religion.
+            // above use. Deliberately not scoped to one religion, but was
+            // matching the OR-keywords against the full article body
+            // (/v2/everything's default), which pulled in plenty of only
+            // tangentially-related results (any article that happened to
+            // mention "church" once in passing). searchIn restricts the
+            // match to the title, which is what actually determines whether
+            // a result is ABOUT one of these topics, not just adjacent to it.
             try {
                 const religionRes = await axios.get('https://newsapi.org/v2/everything', {
                     params: {
                         q: 'religion OR faith OR church OR vatican OR christianity OR islam OR judaism OR hinduism OR buddhism',
+                        searchIn: 'title',
                         language: 'en',
                         sortBy: 'publishedAt',
                         apiKey
