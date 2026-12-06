@@ -329,35 +329,49 @@ export class IntelligenceService {
         // cities (each individual city+country group undercounts the
         // country's real total). Country first, then the most common city
         // *within* that country.
-        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-        const countryTally = await User.findAll({
-            attributes: ['lastKnownCountry', [fn('COUNT', col('lastKnownCountry')), 'cnt']],
-            where: { lastKnownCountry: { [Op.ne]: null }, lastLocationUpdate: { [Op.gte]: sevenDaysAgo } },
-            group: ['lastKnownCountry'],
-            order: [[literal('cnt'), 'DESC']],
-            limit: 1,
-            raw: true
-        }) as any[];
-        let topCountry: string | null = countryTally[0]?.lastKnownCountry || null;
+        let topCountry: string | null = null;
         let topCity: string | null = null;
-        if (topCountry) {
-            const cityTally = await User.findAll({
-                attributes: ['lastKnownCity', [fn('COUNT', col('lastKnownCity')), 'cnt']],
-                where: { lastKnownCountry: topCountry, lastKnownCity: { [Op.ne]: null }, lastLocationUpdate: { [Op.gte]: sevenDaysAgo } },
-                group: ['lastKnownCity'],
+        try {
+            const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+            const countryTally = await User.findAll({
+                attributes: ['lastKnownCountry', [fn('COUNT', col('lastKnownCountry')), 'cnt']],
+                where: { lastKnownCountry: { [Op.ne]: null }, lastLocationUpdate: { [Op.gte]: sevenDaysAgo } },
+                group: ['lastKnownCountry'],
                 order: [[literal('cnt'), 'DESC']],
                 limit: 1,
                 raw: true
             }) as any[];
-            topCity = cityTally[0]?.lastKnownCity || null;
+            topCountry = countryTally[0]?.lastKnownCountry || null;
+            if (topCountry) {
+                const cityTally = await User.findAll({
+                    attributes: ['lastKnownCity', [fn('COUNT', col('lastKnownCity')), 'cnt']],
+                    where: { lastKnownCountry: topCountry, lastKnownCity: { [Op.ne]: null }, lastLocationUpdate: { [Op.gte]: sevenDaysAgo } },
+                    group: ['lastKnownCity'],
+                    order: [[literal('cnt'), 'DESC']],
+                    limit: 1,
+                    raw: true
+                }) as any[];
+                topCity = cityTally[0]?.lastKnownCity || null;
+            }
+        } catch (e: any) {
+            // Was unguarded -- a throw here (e.g. a dialect quirk in the
+            // aggregation) would abort refreshNews() entirely with zero
+            // articles for everyone, not just lose the personalization.
+            // Every other block in this function is resilient the same way;
+            // this one wasn't.
+            logger.warn(`⚠️ Country/city tally query failed, falling back: ${e.message}`);
         }
         if (!topCountry) {
-            const fallbackUser = await User.findOne({
-                where: { lastKnownCity: { [Op.ne]: null } },
-                order: [['lastLocationUpdate', 'DESC']]
-            });
-            topCity = fallbackUser?.lastKnownCity || null;
-            topCountry = fallbackUser?.lastKnownCountry || null;
+            try {
+                const fallbackUser = await User.findOne({
+                    where: { lastKnownCity: { [Op.ne]: null } },
+                    order: [['lastLocationUpdate', 'DESC']]
+                });
+                topCity = fallbackUser?.lastKnownCity || null;
+                topCountry = fallbackUser?.lastKnownCountry || null;
+            } catch (e: any) {
+                logger.warn(`⚠️ Fallback user lookup failed: ${e.message}`);
+            }
         }
         // lastKnownCountry is ISO 3166-1 alpha-2 (userModel.ts) — NewsAPI wants
         // it lowercase.
