@@ -32,16 +32,28 @@ export const getWeatherData = async (lat: number, lon: number) => {
             condition: f.weather[0].main
         }));
 
-        let rainStatus = "No precipitation detected.";
-        let timeToEvent = null;
-        if (rain > 0) { timeToEvent = 45; }
-        else if (weather.clouds.all > 70) { timeToEvent = 20; }
+        // Was a hardcoded 45 (any current rain) or 20 (cloud cover > 70%)
+        // regardless of what the actual forecast said -- never a real
+        // computed ETA, just one of two canned numbers every time. The
+        // forecast call right above already has real 3-hour-interval data
+        // (dt, pop, rain) that was being fetched and then ignored for this.
+        let timeToEvent: number | null = null;
+        if (rain > 0) {
+            timeToEvent = 0;
+        } else {
+            const nextRainSlot = forecast.data.list.find((f: any) =>
+                (f.rain && f.rain['3h'] > 0) || (typeof f.pop === 'number' && f.pop >= 0.4)
+            );
+            if (nextRainSlot) {
+                timeToEvent = Math.max(0, Math.round((nextRainSlot.dt * 1000 - Date.now()) / 60000));
+            }
+        }
 
         return {
             summary: `${weather.weather[0].description.toUpperCase()}. ${Math.round(weather.main.temp)}°C.`,
             location: weather.name || "Tactical Sector",
             country: weather.sys?.country || null, // ISO 3166-1 alpha-2 — already in OpenWeather's response
-            rainExpected: rain > 0 || weather.clouds.all > 70,
+            rainExpected: timeToEvent !== null,
             timeToRain: timeToEvent,
             forecast: outlook
         };

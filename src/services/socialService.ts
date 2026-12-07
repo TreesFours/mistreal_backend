@@ -135,9 +135,19 @@ export const getSocialSummary = async (user: User, isPro: boolean = false) => {
             syncWarnings.push(`${unhydrated.join(', ')} connected but no Zernio profile is linked — sync can't run. Try reconnecting.`);
         }
 
-        const filteredItems: any[] = isPro ? items : items.filter((i: any) =>
-            ['twitter', 'x', 'whatsapp', 'linkedin', 'facebook', 'discord', 'telegram', 'instagram'].includes((i.platform || '').toLowerCase())
-        );
+        // Was a hardcoded whitelist of 8 platforms for non-Pro users, silently
+        // dropping already-hydrated posts from the other 10 registered
+        // platforms (reddit, tiktok, youtube, etc. — platformRegistry.ts)
+        // with no syncWarning, so a free user whose only connected platform
+        // happened to be one of those saw "No social intelligence found"
+        // with zero diagnostic. This directly contradicted this file's own
+        // registry's documented contract: "All platforms are universally
+        // accessible. Limitations are determined purely by the count cap
+        // allowed by the user's tier" (platformRegistry.ts) — that count
+        // cap is enforced at CONNECT time (socialService.ts's own "block
+        // NEW ones if limit reached" check below), not by hiding posts from
+        // a platform the user was already legitimately allowed to connect.
+        const filteredItems: any[] = items;
 
         // Community Feed: other app users' posts, filtered to only the
         // platforms this viewer has explicitly opted into. Empty by default —
