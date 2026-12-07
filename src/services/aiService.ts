@@ -373,8 +373,13 @@ export const getAvailableModels = async () => {
             id: cfg.id,
             name: cfg.displayName,
             provider: 'google',
-            isProOnly: !!cfg.requiresAddon,
-            price: cfg.requiresAddon ? 'PRO' : 'Free',
+            // requiresAddon used to hard-block non-Pro users from this
+            // flow entirely -- now it only upgrades the final render step
+            // to billed Gemini generation (same free-engine-fallback shape
+            // as IMAGE_GEN_MODEL_ID above), so this is genuinely usable by
+            // everyone and should no longer be listed as Pro-only.
+            isProOnly: false,
+            price: 'Free',
             capabilities: { text: true, imageGen: true, videoGen: false, voice: false }
         }))
     // Every entry above with provider:'google' calls geminiKeyForGeneration
@@ -887,9 +892,13 @@ export const getAiResponse = async (
     }
     const domainConfig = DOMAIN_CONFIGS[provider];
     if (domainConfig) {
-        if (domainConfig.requiresAddon && (!user?.deviceId || !(await hasAddon(user.deviceId, domainConfig.requiresAddon)))) {
-            return { content: '', provider, success: false, error: `${domainConfig.displayName} is a Mistreal Pro feature — unlock it in Settings.` };
-        }
+        // Was a hard block for any non-Pro user ("...is a Mistreal Pro
+        // feature — unlock it in Settings"), unlike every other
+        // generation path in this function (IMAGE_GEN_MODEL_ID,
+        // VIDEO_GEN_MODEL_ID above), which instead route free users to a
+        // free engine rather than refusing them outright. The actual
+        // Pro/free split for this flow now happens at generation time
+        // below, same shape as those.
         if (!geminiKeyForGeneration) return { content: '', provider, success: false, error: `${domainConfig.displayName} is not configured.` };
 
         // Abuse-prevention safety valve, not a billing quota — see
@@ -933,9 +942,20 @@ export const getAiResponse = async (
             .map((data, i) => ({ data, mimeType: imageMimeTypes?.[i] || 'image/jpeg' }))
             .filter(e => e.mimeType.startsWith('image/'));
 
-        const imageResult = sketchEntries.length > 0
-            ? await editImage(renderPrompt, sketchEntries.map(e => e.data), sketchEntries.map(e => e.mimeType), geminiKeyForGeneration)
-            : await generateImage(renderPrompt, geminiKeyForGeneration);
+        // Mirrors IMAGE_GEN_MODEL_ID's free/Pro split above -- a non-Pro
+        // user still gets a real render, just via the free engine instead
+        // of billed Gemini. The free engine is text-to-image only (no
+        // sketch-editing), so a provided sketch still informed the
+        // clarifying conversation/renderPrompt text, just isn't pixel-edited
+        // directly -- same tradeoff IMAGE_GEN_MODEL_ID's own free path makes.
+        const hasAiProForDomain = domainConfig.requiresAddon && user?.deviceId
+            ? await hasAddon(user.deviceId, domainConfig.requiresAddon)
+            : !domainConfig.requiresAddon;
+        const imageResult = !hasAiProForDomain
+            ? await generatePollinationsImage(renderPrompt)
+            : sketchEntries.length > 0
+                ? await editImage(renderPrompt, sketchEntries.map(e => e.data), sketchEntries.map(e => e.mimeType), geminiKeyForGeneration)
+                : await generateImage(renderPrompt, geminiKeyForGeneration);
 
         if (!imageResult.success) return { content: chatResult.content, provider, success: true, error: imageResult.error };
         return { ...imageResult, content: chatResult.content, provider };
