@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { CloudStorageConfig } from '../models/CloudStorageConfig';
-import { listFiles } from '../services/cloudStorageService';
+import { listFiles, uploadFile } from '../services/cloudStorageService';
 import { encrypt } from '../utils/secretCrypto';
 import logger from '../utils/logger';
 
@@ -85,6 +85,32 @@ router.get('/files', async (req: Request, res: Response) => {
     } catch (e: any) {
         logger.error(`❌ GET /cloud-storage/files error: ${e.message}`);
         res.status(200).json({ success: false, files: [], error: e.message });
+    }
+});
+
+// Deliberately NOT routed through persistToStorage (adRoutes.ts) --
+// that dispatcher falls back to our own Firebase storage when a device has
+// no active personal-cloud config, which is right for media (an SOS photo
+// should still land somewhere) but wrong here: this endpoint only exists
+// because the whole point of this feature is "without populating backend
+// DB" (see the BYOK Personal Cloud toggle's own UI copy), so a missing
+// config fails outright instead of silently uploading to Firebase.
+router.post('/backup-json', async (req: Request, res: Response) => {
+    try {
+        const { deviceId, path, data } = req.body;
+        if (!deviceId || !path || data === undefined) {
+            return res.status(200).json({ success: false, error: 'deviceId, path and data are required' });
+        }
+
+        const config = await CloudStorageConfig.findOne({ where: { deviceId, isActive: true } });
+        if (!config) return res.status(200).json({ success: false, error: 'No active cloud storage account for this device' });
+
+        const buffer = Buffer.from(JSON.stringify(data), 'utf-8');
+        const url = await uploadFile(config, buffer, 'application/json', path);
+        res.json({ success: true, url });
+    } catch (e: any) {
+        logger.error(`❌ POST /cloud-storage/backup-json error: ${e.message}`);
+        res.status(200).json({ success: false, error: e.message });
     }
 });
 

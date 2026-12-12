@@ -6,7 +6,6 @@ import { createConnectSession, getAvailablePlatforms, sendSocialAction, exchange
 import { ZernioAdapter } from '../services/socialPlatforms/zernioAdapter';
 import { YoutubeNativeAuth, uploadYoutubeVideo } from '../services/socialPlatforms/youtubeNative';
 import { User, SocialEvent, Post } from '../models/userModel';
-import { WebhookService } from '../services/webhookService';
 import { authenticateUser, optionalAuthenticateUser } from '../utils/authMiddleware';
 import logger from '../utils/logger';
 
@@ -487,20 +486,6 @@ router.patch('/community-preferences', async (req: Request, res: Response) => {
     } catch (error: any) {
         res.status(200).json({ success: false, error: error.message });
     }
-});
-
-router.post('/webhook', async (req: Request, res: Response) => {
-    const signature = (req.headers['x-zernio-signature'] || req.headers['x-late-signature']) as string;
-    const payload = JSON.stringify(req.body);
-
-    if (process.env.ZERNIO_WEBHOOK_SECRET && !WebhookService.verifySignature(payload, signature)) {
-        return res.status(401).send('Invalid Signature');
-    }
-
-    res.status(200).send('OK');
-    const eventBody = { ...req.body };
-    if (!eventBody.event && req.headers['x-late-event']) eventBody.event = req.headers['x-late-event'];
-    WebhookService.handleEvent(eventBody).catch(err => logger.error(`❌ Webhook Error: ${err.message}`));
 });
 
 export default router;

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { Business } from '../models/businessModel';
 import { User } from '../models/userModel';
+import { AdCampaign } from '../models/AdCampaign';
 import { ZernioAdapter } from '../services/socialPlatforms/zernioAdapter';
 import { normalizePlatformId } from '../utils/platformId';
 import logger from '../utils/logger';
@@ -88,6 +89,23 @@ router.post('/campaigns', async (req: Request, res: Response) => {
         if (!adAccount) return res.status(200).json({ success: false, error: `No connected ad account for ${platform} — connect one first.` });
 
         const result = await ZernioAdapter.createAdCampaign(adAccount.adAccountId, campaign);
+
+        // Local ownership record — Zernio's own id field naming isn't
+        // documented, so fall back defensively like socialRoutes.ts does
+        // for account ids elsewhere in this backend.
+        const campaignId = result?.id || result?._id || result?.campaignId;
+        if (campaignId) {
+            await AdCampaign.create({
+                campaignId: String(campaignId),
+                businessId,
+                ownerDeviceId: deviceId,
+                adAccountId: adAccount.adAccountId,
+                platform: normalizePlatformId(platform)
+            });
+        } else {
+            logger.warn(`⚠️ POST /ads/campaigns: Zernio response had no recognizable id field — ownership record not created for business ${businessId}`);
+        }
+
         res.json({ success: true, campaign: result });
     } catch (e: any) {
         logger.error(`❌ POST /ads/campaigns error: ${e.message}`);
@@ -95,8 +113,17 @@ router.post('/campaigns', async (req: Request, res: Response) => {
     }
 });
 
+// Ownership check mirrors every other route in this file
+// (Business.findOne({businessId, ownerDeviceId})) — looked up via the
+// AdCampaign record created at campaign-creation time, since Zernio's own
+// campaign objects don't carry businessId/ownerDeviceId.
 router.put('/campaigns/:id', async (req: Request, res: Response) => {
     try {
+        const deviceId = (req.query.deviceId || req.body.deviceId) as string;
+        if (!deviceId) return res.status(200).json({ success: false, error: 'deviceId required' });
+        const owned = await AdCampaign.findOne({ where: { campaignId: req.params.id, ownerDeviceId: deviceId } });
+        if (!owned) return res.status(200).json({ success: false, error: 'Campaign not found for this device' });
+
         const result = await ZernioAdapter.updateAdCampaign(req.params.id, req.body);
         res.json({ success: true, campaign: result });
     } catch (e: any) {
@@ -107,7 +134,13 @@ router.put('/campaigns/:id', async (req: Request, res: Response) => {
 
 router.delete('/campaigns/:id', async (req: Request, res: Response) => {
     try {
+        const deviceId = (req.query.deviceId || req.body.deviceId) as string;
+        if (!deviceId) return res.status(200).json({ success: false, error: 'deviceId required' });
+        const owned = await AdCampaign.findOne({ where: { campaignId: req.params.id, ownerDeviceId: deviceId } });
+        if (!owned) return res.status(200).json({ success: false, error: 'Campaign not found for this device' });
+
         await ZernioAdapter.deleteAdCampaign(req.params.id);
+        await owned.destroy();
         res.json({ success: true });
     } catch (e: any) {
         logger.error(`❌ DELETE /ads/campaigns/${req.params.id} error: ${e.message}`);
@@ -138,6 +171,11 @@ router.get('/campaigns', async (req: Request, res: Response) => {
 
 router.get('/campaigns/:id/analytics', async (req: Request, res: Response) => {
     try {
+        const deviceId = req.query.deviceId as string;
+        if (!deviceId) return res.status(200).json({ success: false, error: 'deviceId required' });
+        const owned = await AdCampaign.findOne({ where: { campaignId: req.params.id, ownerDeviceId: deviceId } });
+        if (!owned) return res.status(200).json({ success: false, error: 'Campaign not found for this device' });
+
         const analytics = await ZernioAdapter.getAdCampaignAnalytics(req.params.id);
         res.json({ success: true, analytics });
     } catch (e: any) {

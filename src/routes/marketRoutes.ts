@@ -166,7 +166,9 @@ router.get('/alerts', async (req: Request, res: Response) => {
 
 router.delete('/alerts/:id', async (req: Request, res: Response) => {
     try {
-        await MarketAlert.destroy({ where: { id: req.params.id } });
+        const deviceId = (req.query.deviceId || req.body.deviceId) as string;
+        if (!deviceId) return res.status(200).json({ success: false, error: 'deviceId required' });
+        await MarketAlert.destroy({ where: { id: req.params.id, deviceId } });
         res.json({ success: true });
     } catch (e: any) {
         res.status(200).json({ success: false, error: e.message });
@@ -191,7 +193,9 @@ router.get('/alerts/pending', async (req: Request, res: Response) => {
 
 router.post('/alerts/:id/acknowledge', async (req: Request, res: Response) => {
     try {
-        await MarketAlert.update({ delivered: true }, { where: { id: req.params.id } });
+        const deviceId = (req.query.deviceId || req.body.deviceId) as string;
+        if (!deviceId) return res.status(200).json({ success: false, error: 'deviceId required' });
+        await MarketAlert.update({ delivered: true }, { where: { id: req.params.id, deviceId } });
         res.json({ success: true });
     } catch (e: any) {
         res.status(200).json({ success: false, error: e.message });

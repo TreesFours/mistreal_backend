@@ -77,6 +77,8 @@ export const userSettingsSchema = z.object({
         deviceId: z.string({ required_error: "deviceId is required" }),
         firebaseUid: z.string().optional(),
         userName: z.string().optional(),
+        occupation: z.string().max(100, "occupation is too long").optional(),
+        locationTown: z.string().max(100, "locationTown is too long").optional(),
         aiPersona: z.string().max(200, "aiPersona is too long").optional(),
         autoReplyDelay: z.number().optional(),
         guardianEnabled: z.boolean().optional(),

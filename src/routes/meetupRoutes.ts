@@ -42,9 +42,12 @@ const distanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number):
 // device could ever have produced this token — proves "this specific
 // device was issued this specific transaction," not just "someone typed a
 // number." Reuses BYOK_ENCRYPTION_KEY as HMAC key material, same reasoning
-// as emergencyRoutes.ts's signResponseToken.
+// as emergencyRoutes.ts's signResponseToken. Fails loud rather than signing
+// with a known-public fallback key if the env var is ever missing — same
+// convention as utils/secretCrypto.ts.
 const makeTransactionToken = (meetupSeed: string, deviceId: string): string => {
-    const key = process.env.BYOK_ENCRYPTION_KEY || 'INSECURE_FALLBACK_SET_BYOK_ENCRYPTION_KEY';
+    const key = process.env.BYOK_ENCRYPTION_KEY;
+    if (!key) throw new Error('BYOK_ENCRYPTION_KEY is not configured — cannot sign meetup transaction tokens.');
     return crypto.createHmac('sha256', key).update(`${meetupSeed}:${deviceId}`).digest('hex').slice(0, 24);
 };
 
@@ -422,8 +425,10 @@ export const sweepSilentMeetups = async () => {
             : 0;
         if (confirmations > 0 || comfortConfirmed > 0) continue;
 
+        // Exact FK match, not a LIKE-on-prose guess — a substring pattern
+        // here would also match meetup #12/#123 against meetup #1's alert.
         const alreadyAlerted = await EmergencyAlert.findOne({
-            where: { ownerDeviceId: meetup.proposerDeviceId, triggerType: 'meetup_panic', distressSignature: { [Op.like]: `%meetup #${meetup.id}%` } }
+            where: { ownerDeviceId: meetup.proposerDeviceId, triggerType: 'meetup_panic', meetupId: meetup.id }
         });
         if (alreadyAlerted) continue;
 
@@ -440,6 +445,7 @@ export const sweepSilentMeetups = async () => {
             longitude: meetup.longitude,
             distressSignature: signature,
             status: 'active',
+            meetupId: meetup.id,
             escalateAt: new Date(now + ESCALATION_WINDOW_MS),
             nextCommunityBroadcastAt: new Date(now + timing.communityBroadcastDelayDays * 86400000),
             fullDetailAt: new Date(now + timing.fullDetailWindowDays * 86400000)

@@ -72,9 +72,14 @@ const distanceMiles = (lat1: number, lon1: number, lat2: number, lon2: number): 
 // column — nothing needs to be generated/persisted ahead of time, and the
 // link is only ever valid for that exact alert+contact pair. Reuses
 // BYOK_ENCRYPTION_KEY as HMAC key material (it's already a required, real
-// secret) rather than adding a new env var just for this.
+// secret) rather than adding a new env var just for this. This is the
+// entire auth check for viewing/responding to a live SOS alert by
+// sequential, guessable ids — fails loud instead of signing with a
+// known-public fallback key if the env var is ever missing, same
+// convention as utils/secretCrypto.ts.
 const signResponseToken = (alertId: number, contactId: number): string => {
-    const key = process.env.BYOK_ENCRYPTION_KEY || 'INSECURE_FALLBACK_SET_BYOK_ENCRYPTION_KEY';
+    const key = process.env.BYOK_ENCRYPTION_KEY;
+    if (!key) throw new Error('BYOK_ENCRYPTION_KEY is not configured — cannot sign emergency alert response tokens.');
     return crypto.createHmac('sha256', key).update(`${alertId}:${contactId}`).digest('hex');
 };
 
@@ -365,7 +370,7 @@ export const notifyConfirmedContacts = async (
  */
 router.post('/alerts', async (req: Request, res: Response) => {
     try {
-        const { deviceId, firebaseUid, latitude, longitude, distressSignature, triggerType, sosAudioBase64, sosAudioMimeType, sosImageBase64, sosImageMimeType } = req.body;
+        const { deviceId, firebaseUid, latitude, longitude, distressSignature, triggerType, meetupId, sosAudioBase64, sosAudioMimeType, sosImageBase64, sosImageMimeType } = req.body;
         if (!deviceId || latitude === undefined || longitude === undefined) {
             return res.status(200).json({ success: false, error: 'deviceId, latitude and longitude are required' });
         }
@@ -403,6 +408,7 @@ router.post('/alerts', async (req: Request, res: Response) => {
             sosImageUrl,
             distressSignature: signature,
             status: 'active',
+            meetupId: meetupId ? Number(meetupId) : null,
             escalateAt: new Date(now + ESCALATION_WINDOW_MS),
             nextCommunityBroadcastAt: new Date(now + timing.communityBroadcastDelayDays * 86400000),
             fullDetailAt: new Date(now + timing.fullDetailWindowDays * 86400000)

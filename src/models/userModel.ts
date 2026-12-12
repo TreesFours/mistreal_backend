@@ -16,6 +16,8 @@ export class User extends Model {
     public zernioUserToken!: string | null;
     public socialDrafts!: any | null;
     public userName!: string | null;
+    public occupation!: string | null;
+    public locationTown!: string | null;
     public aiPersona!: string | null;
     public preferences!: any | null;
     public messageCount!: number;
@@ -111,6 +113,8 @@ User.init({
     zernioUserToken: { type: DataTypes.STRING, allowNull: true },
     socialDrafts: { type: DataTypes.JSONB, allowNull: true },
     userName: { type: DataTypes.STRING, allowNull: true },
+    occupation: { type: DataTypes.STRING, allowNull: true },
+    locationTown: { type: DataTypes.STRING, allowNull: true },
     aiPersona: { type: DataTypes.STRING, allowNull: true, defaultValue: 'Shadow' },
     preferences: { type: DataTypes.JSONB, defaultValue: {} },
     messageCount: { type: DataTypes.INTEGER, defaultValue: 0 },

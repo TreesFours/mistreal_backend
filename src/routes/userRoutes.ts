@@ -66,9 +66,11 @@ router.post('/settings', authenticateUser, validate(userSettingsSchema), async (
         const user = await getResolvedUser(req);
         if (!user) return res.status(404).json({ success: false, error: 'User system unavailable' });
 
-        const { userName, aiPersona, autoReplyDelay, guardianEnabled, aiAutoSendEnabled } = req.body;
+        const { userName, occupation, locationTown, aiPersona, autoReplyDelay, guardianEnabled, aiAutoSendEnabled } = req.body;
 
         if (userName !== undefined) user.userName = userName;
+        if (occupation !== undefined) user.occupation = occupation;
+        if (locationTown !== undefined) user.locationTown = locationTown;
         if (aiPersona !== undefined) user.aiPersona = aiPersona;
         if (autoReplyDelay !== undefined) user.autoReplyDelay = autoReplyDelay;
         if (guardianEnabled !== undefined) user.guardianEnabled = guardianEnabled;
@@ -92,6 +94,8 @@ router.get('/settings', authenticateUser, async (req: Request, res: Response) =>
         res.json({
             success: true,
             userName: user.userName,
+            occupation: user.occupation,
+            locationTown: user.locationTown,
             aiPersona: user.aiPersona,
             autoReplyDelay: user.autoReplyDelay,
             guardianEnabled: user.guardianEnabled,
@@ -108,13 +112,20 @@ router.post('/promo-code', async (req: Request, res: Response) => {
         if (!deviceId || !promoCode) {
             return res.status(400).json({ success: false, error: 'deviceId and promoCode are required' });
         }
-        const masterCode = process.env.MASTER_PROMO_CODE || 'MISTREAL2026';
+        // No fallback literal — an unset env var must mean "no promo code
+        // program configured," never a publicly-known default that would
+        // let anyone unlock Pro for free.
+        const masterCode = process.env.MASTER_PROMO_CODE;
+        if (!masterCode) {
+            return res.json({ success: false, isPro: false, error: 'Promo codes are not configured.' });
+        }
         if (promoCode.trim().toUpperCase() === masterCode.toUpperCase()) {
             const user = await User.findOne({ where: { deviceId } });
-            if (user) {
-                user.isPro = true;
-                await user.save();
+            if (!user) {
+                return res.json({ success: false, isPro: false, error: 'User not found for this device.' });
             }
+            user.isPro = true;
+            await user.save();
             res.json({ success: true, isPro: true, message: 'Master Promo Code activated! PRO features unlocked.' });
         } else {
             res.json({ success: false, isPro: false, error: 'Invalid or expired promo code.' });

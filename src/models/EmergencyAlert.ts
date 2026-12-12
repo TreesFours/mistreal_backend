@@ -31,6 +31,11 @@ export class EmergencyAlert extends Model {
     public nextCommunityBroadcastAt!: Date | null;
     public fullDetailAt!: Date | null;
     public resolvedAt!: Date | null;
+    // Set only on triggerType='meetup_panic' alerts (manual panic button or
+    // the automatic silent-meetup sweep) — an exact FK back to the meetup,
+    // replacing a prior fragile LIKE-on-prose dedup check that could
+    // false-positive-match e.g. meetup #1 against #12/#123.
+    public meetupId!: number | null;
     public createdAt!: Date;
 }
 
@@ -46,7 +51,8 @@ EmergencyAlert.init({
     escalateAt: { type: DataTypes.DATE, allowNull: false },
     nextCommunityBroadcastAt: { type: DataTypes.DATE, allowNull: true },
     fullDetailAt: { type: DataTypes.DATE, allowNull: true },
-    resolvedAt: { type: DataTypes.DATE, allowNull: true }
+    resolvedAt: { type: DataTypes.DATE, allowNull: true },
+    meetupId: { type: DataTypes.INTEGER, allowNull: true }
 }, {
     sequelize,
     modelName: 'EmergencyAlert',
