@@ -5,7 +5,7 @@ import axios from 'axios';
 import * as admin from 'firebase-admin';
 import logger from '../utils/logger';
 import { User, SocialEvent, DelayedAction, sequelize } from '../models/userModel';
-import { getAiResponse } from './aiService';
+import { getAiResponse, DEFAULT_RELIABLE_MODEL_ID } from './aiService';
 import { normalizePlatformId, isPlatformMatching, isContactAutoReplyEnabled } from './socialService';
 import { sendPushToDevice } from '../utils/push';
 
@@ -292,7 +292,7 @@ export class WebhookService {
             const prompt = `AUTO_REPLY_MODE: A contact named ${sender} just sent you this on ${platform}: "${incomingContent}".
             Reply as ${user.aiPersona || 'Shadow'}. Be concise. Keep it tactical.`;
 
-            const aiResponse = await getAiResponse(prompt, 'dynamic', [], user);
+            const aiResponse = await getAiResponse(prompt, DEFAULT_RELIABLE_MODEL_ID, [], user);
 
             if (aiResponse.success) {
                 const delayMs = (user.autoReplyDelay || 15) * 60000;

@@ -31,6 +31,22 @@ export const OpenRouterProvider: AiProvider = {
         const candidates = rawCandidates.map(normalizeOpenRouterModel);
         let lastError = '';
 
+        // Same content-array format OpenAiCompatibleProvider already sends
+        // (standard OpenAI-compatible vision shape) — OpenRouter is an
+        // OpenAI-compatible aggregator, so image-capable models (the
+        // gemini-nano-banana family, gpt-5.4-image-2, etc, confirmed via
+        // OpenRouter's own /api/v1/models to accept image input) read it
+        // identically.
+        const userContent: any = req.imageDatas?.length
+            ? [
+                { type: 'text', text: req.prompt },
+                ...req.imageDatas.map((data, i) => ({
+                    type: 'image_url',
+                    image_url: { url: `data:${req.imageMimeTypes?.[i] || 'image/jpeg'};base64,${data}` }
+                }))
+            ]
+            : req.prompt;
+
         for (const modelId of candidates) {
             try {
                 const response = await axios.post(OPENROUTER_API_URL, {
@@ -38,7 +54,7 @@ export const OpenRouterProvider: AiProvider = {
                     messages: [
                         { role: 'system', content: req.systemInstruction },
                         ...req.history.map((m) => ({ role: m.role, content: m.content })),
-                        { role: 'user', content: req.prompt }
+                        { role: 'user', content: userContent }
                     ],
                     plugins: [{ id: 'web', max_results: 5 }]
                 }, {
@@ -51,11 +67,30 @@ export const OpenRouterProvider: AiProvider = {
                     validateStatus: (status) => status < 500
                 });
 
-                if (response.status === 200 && response.data?.choices?.[0]?.message?.content) {
+                const message = response.data?.choices?.[0]?.message;
+                // Image-capable models (gemini-nano-banana family, etc) return
+                // generated/edited images inline on the message as
+                // images[].image_url.url (a data: URL) -- not through a
+                // separate endpoint, and can return this with little/no text
+                // content, so a present image counts as success on its own.
+                const firstImageDataUrl: string | undefined = message?.images?.[0]?.image_url?.url;
+
+                if (response.status === 200 && (message?.content || firstImageDataUrl)) {
+                    let generatedImageBase64: string | undefined;
+                    let generatedImageMimeType: string | undefined;
+                    if (firstImageDataUrl) {
+                        const match = firstImageDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+                        if (match) {
+                            generatedImageMimeType = match[1];
+                            generatedImageBase64 = match[2];
+                        }
+                    }
                     return {
-                        content: response.data.choices[0].message.content,
+                        content: message.content || '',
                         modelUsed: `openrouter/${modelId}`,
-                        success: true
+                        success: true,
+                        generatedImageBase64,
+                        generatedImageMimeType
                     };
                 }
 

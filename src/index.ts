@@ -62,6 +62,8 @@ import { checkChatRateLimit } from './utils/chatRateLimiter';
 import { getStoredMedia } from './utils/mediaStore';
 import aiProviderRoutes from './routes/aiProviderRoutes';
 import emergencyRoutes from './routes/emergencyRoutes';
+import jamRoutes from './routes/jamRoutes';
+import { JamReport } from './models/JamReport'; // imported for Sequelize registration — table is created by sequelize.sync below
 import emailRoutes from './routes/emailRoutes';
 import emailAccountRoutes from './routes/emailAccountRoutes';
 import { EmailAccountConfig } from './models/EmailAccountConfig'; // imported for Sequelize registration — table is created by sequelize.sync below
@@ -83,14 +85,15 @@ import { ReviewThreadInvite } from './models/ReviewThreadInvite'; // same — re
 import { CloudStorageConfig } from './models/CloudStorageConfig'; // same — registration only
 import { UserSkill } from './models/UserSkill'; // same — registration only
 import { NeedPost } from './models/NeedPost'; // same — registration only
+import { AdCampaign } from './models/AdCampaign'; // same — registration only
 import { UserAddon } from './models/UserAddon';
 import { getAddonCatalog, getAddonByPlayProductId } from './services/addonCatalog';
+import { getTravelModeCatalog } from './services/travelModeCatalog';
 import { recomputeIsPro, hasAddon } from './services/addonService';
 import { createCheckoutSession, handleStripeWebhook, createBillingPortalSession } from './services/stripeService';
 import { WatchSession } from './models/WatchSession'; // imported for Sequelize registration — table is created by sequelize.sync below
 import { registerWatchSignaling } from './services/watchSignalingService';
 import { registerCallSignaling } from './services/callSignalingService';
-import { registerLiveAiRelay } from './services/liveAiRelayService';
 import { renderWatchViewerPage } from './utils/watchViewerPage';
 import logger from './utils/logger';
 
@@ -106,8 +109,12 @@ const io = new SocketIOServer(httpServer, { cors: { origin: '*' } });
 registerWatchSignaling(io);
 // 1:1 call signaling (its own '/call' namespace) — see callSignalingService.ts.
 registerCallSignaling(io);
-// Live AI voice+video relay (its own '/live-ai' namespace) — see liveAiRelayService.ts.
-registerLiveAiRelay(io);
+// Live AI voice+video relay (the raw-audio relay to Gemini's Live API) was
+// removed — OpenRouter has no bidirectional-audio-streaming API at all, for
+// any model, so this was rebuilt client-side as a turn-based voice flow
+// (record -> on-device transcribe -> normal chat pipeline -> speak reply)
+// instead, which needs no server relay at all. See ChatViewModel.kt's
+// startLiveVoiceMode/stopLiveVoiceMode.
 const port = process.env.PORT || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
 const upload = multer({
@@ -137,6 +144,7 @@ const seedGamesIfEmpty = async () => {
                 { where: { title: 'Chess', thumbnailUrl: null } }
             );
             await seedAirforceAssaultIfMissing();
+            await seedAdventureRunnerIfMissing();
             return;
         }
 
@@ -151,6 +159,7 @@ const seedGamesIfEmpty = async () => {
             { title: 'Super Mario HTML5', description: 'Run, jump, and collect coins in Super Mario.', category: 'Arcade', sourceType: 'external', externalUrl: 'https://supermarioplay.com/', thumbnailUrl: 'https://images.unsplash.com/photo-1607604276583-eef5d076aa5f?w=400' }
         ]);
         await seedAirforceAssaultIfMissing();
+        await seedAdventureRunnerIfMissing();
         console.log('✅ Seeded initial rich games catalog with images & action games');
     } catch (err: any) {
         console.error('❌ Game seed failed:', err.message);
@@ -176,6 +185,26 @@ const seedAirforceAssaultIfMissing = async () => {
         });
     } catch (err: any) {
         console.error('❌ Airforce Assault seed failed:', err.message);
+    }
+};
+
+// The app's first genuinely native game (no WebView, no externalUrl/
+// hostedSlug at all) — findOrCreate keyed on title since 'native' rows have
+// no other unique field to key on, same idempotency as the seed above.
+const seedAdventureRunnerIfMissing = async () => {
+    try {
+        await Game.findOrCreate({
+            where: { title: 'Wayfarer', sourceType: 'native' },
+            defaults: {
+                title: 'Wayfarer',
+                description: 'An endless road through a changing world — tap to leap, gather what you find, and see how far the story carries you.',
+                category: 'Adventure',
+                sourceType: 'native',
+                thumbnailUrl: null
+            }
+        });
+    } catch (err: any) {
+        console.error('❌ Wayfarer seed failed:', err.message);
     }
 };
 
@@ -315,6 +344,33 @@ const initDb = async () => {
             // the peak simultaneous lock count to a single table's worth
             // instead of the whole schema's, which is the actual lever
             // available here.
+            // IntelligenceBuffer.category carries a unique constraint, and
+            // the shared-memory outage above (fixed by the per-model loop
+            // itself) ran for a while before this fix landed -- any boot
+            // during that window that got partway through a failed
+            // multi-model sync could have left duplicate category rows
+            // behind. A duplicate blocks alter:true from ever creating/
+            // confirming the unique index on this table again, silently,
+            // forever (swallowed by the per-model catch below), which is
+            // indistinguishable from the outside from "the buffer is just
+            // empty" -- exactly the news/sports symptom this fixes. Keeps
+            // the newest row per category; no-op if the table doesn't
+            // exist yet or has no duplicates.
+            try {
+                await sequelize.query(`
+                    DO $$ BEGIN
+                        IF EXISTS (
+                            SELECT 1 FROM information_schema.tables WHERE table_name = 'IntelligenceBuffers'
+                        ) THEN
+                            DELETE FROM "IntelligenceBuffers" a USING "IntelligenceBuffers" b
+                            WHERE a.category = b.category AND a.id < b.id;
+                        END IF;
+                    END $$;
+                `);
+            } catch (dedupeErr: any) {
+                console.error('❌ Failed to dedupe IntelligenceBuffers.category:', dedupeErr.message);
+            }
+
             for (const model of Object.values(sequelize.models)) {
                 try {
                     await model.sync({ alter: true });
@@ -353,6 +409,7 @@ app.use('/api/webhook', webhookRoutes);
 app.use('/api/user', userRoutes); // Combined /api/user/settings and /api/user/platforms
 app.use('/api/ai-provider', aiProviderRoutes);
 app.use('/api/emergency', emergencyRoutes);
+app.use('/api/jams', jamRoutes);
 app.use('/api/email', emailRoutes);
 app.use('/api/email-account', emailAccountRoutes);
 app.use('/api/business', businessRoutes);
@@ -858,7 +915,8 @@ app.get('/api/config', async (req, res) => {
             id: a.id, label: a.label, description: a.description,
             priceUsd: a.priceUsd, playProductId: a.playProductId,
             stripeAvailable: a.stripePriceId !== null
-        }))
+        })),
+        travelModes: getTravelModeCatalog()
     });
 });
 

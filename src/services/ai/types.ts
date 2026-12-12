@@ -30,6 +30,13 @@ export interface ProviderChatResponse {
     // grounded the answer — the tool was already being paid for on every
     // Gemini request, but its citation output was previously discarded.
     groundingCitations?: GroundingCitation[];
+    // Populated only by OpenRouterProvider when the model it picked returned
+    // an image (choices[0].message.images[].image_url.url, a data: URL) —
+    // image-capable OpenRouter models (the gemini-nano-banana family,
+    // gpt-5.4-image-2, etc) return generated/edited images this way, not
+    // through a separate endpoint.
+    generatedImageBase64?: string;
+    generatedImageMimeType?: string;
 }
 
 export interface AiProvider {

@@ -9,6 +9,7 @@
     "build": "tsc"
   },
   "dependencies": {
+    "@gradio/client": "^2.9.0",
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",
     "@types/mailparser": "^3.4.4",

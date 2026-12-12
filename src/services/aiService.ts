@@ -3,6 +3,7 @@ import PDFDocument from 'pdfkit';
 import logger from '../utils/logger';
 import { GeminiProvider } from './ai/geminiProvider';
 import { OpenRouterProvider } from './ai/openRouterProvider';
+import { generateFreeAnimation } from './zeroGpuVideoService';
 import { OpenAiCompatibleProvider } from './ai/openAiCompatibleProvider';
 import { AnthropicProvider } from './ai/anthropicProvider';
 import { decrypt } from '../utils/secretCrypto';
@@ -32,6 +33,24 @@ export interface AiResponse {
     // answer — previously computed and immediately discarded.
     groundingCitations?: { uri: string; title?: string }[];
 }
+
+// App-key default — matches AiProviderSelector.kt's DEFAULT_RELIABLE_MODEL_ID
+// on the Android side. Confirmed live against OpenRouter's real
+// /api/v1/models; used whenever the client sends the 'dynamic' sentinel
+// instead of a real model id (webhookService.ts's Ghost Responder being the
+// one remaining caller that still does), and as the first OpenRouter
+// fallback candidate.
+export const DEFAULT_RELIABLE_MODEL_ID = 'google/gemma-4-31b-it:free';
+
+// Image generation/editing/vision, now routed through OpenRouter instead of
+// a direct app-owned Gemini subscription -- confirmed via OpenRouter's own
+// /api/v1/models that this exact model (input:['image','text'],
+// output:['image','text']) is live there, so this is literally the same
+// model, just billed through OpenRouter. A real per-user "pick which visual
+// model" picker is a further enhancement (new client UI, not built yet) —
+// this is the fixed default every Pro-tier visual feature uses until that
+// exists.
+const DEFAULT_VISUAL_MODEL_ID = 'google/gemini-2.5-flash-image';
 
 export const IMAGE_GEN_MODEL_ID = 'imagen-3.0-generate-002';
 // Veo 3.1 (not 2.0) is what actually supports first/last-frame keyframe
@@ -132,122 +151,17 @@ export const extractVideoData = (file: Express.Multer.File): { base64: string, m
     return { base64: file.buffer.toString('base64'), mimeType: file.mimetype };
 };
 
-/**
- * 📡 Dynamic Model Registry with Capability & Quota Mapping
- */
-let cachedGeminiModels: any[] = [];
-let lastFetchTime = 0;
-const CACHE_TTL = 1800000; // 30 minutes
-
-export const getLiveGeminiModels = async () => {
-    const geminiKey = process.env.GEMINI_API_KEY;
-    if (!geminiKey) {
-        logger.error("❌ GEMINI_API_KEY is missing in environment.");
-        return [];
-    }
-
-    const now = Date.now();
-    if (cachedGeminiModels.length > 0 && (now - lastFetchTime < CACHE_TTL)) {
-        return cachedGeminiModels;
-    }
-
-    try {
-        const response = await axios.get(`${GOOGLE_AI_BASE_URL}/models?key=${geminiKey}`);
-        const allModels = response.data.models || [];
-
-        // Step 2: Capability-Aware Filtering
-        const filtered = allModels.filter((m: any) =>
-            m.supportedGenerationMethods?.includes('generateContent') &&
-            !(m.name || '').includes('tunedModels')
-        );
-
-        cachedGeminiModels = filtered;
-        lastFetchTime = now;
-        logger.info(`📡 AI Discovery: Found ${filtered.length} active models.`);
-        return filtered;
-    } catch (error: any) {
-        logger.error("❌ Google Discovery Failed:", error.message);
-        return cachedGeminiModels;
-    }
-};
-
-/**
- * ⚖️ Stability & Performance Ranking
- */
-const rankModelStability = (model: any): number => {
-    const name = (model.name || '').toLowerCase();
-    let score = 0;
-
-    // Stability Matrix
-    if (name.includes('latest')) score += 100;
-    if (!name.includes('experimental') && !name.includes('preview')) score += 50;
-
-    // Performance Matrix — was a hardcoded `includes('1.5')` check, so it
-    // never recognized any later generation (2.0, 2.5, ...) as better than
-    // an older one; Google ships a new generation faster than this file
-    // gets hand-edited. Extracts whichever "major.minor" version number
-    // actually appears in the name and scores it proportionally instead,
-    // so this stays correct without another manual patch next release.
-    const versionMatch = name.match(/(\d+)\.(\d+)/);
-    if (versionMatch) {
-        const major = parseInt(versionMatch[1], 10);
-        const minor = parseInt(versionMatch[2], 10);
-        score += Math.min(major * 10 + minor, 60);
-    }
-    if (name.includes('pro')) score += 20;
-
-    // Efficiency/Quota Matrix (Good for Free Tier)
-    if (name.includes('flash')) score += 10;
-
-    return score;
-};
-
-/**
- * 🎯 The "Best Fit" Resolver
- */
-export const getRankedGeminiModels = async (isPro: boolean = false): Promise<string[]> => {
-    const liveModels = await getLiveGeminiModels();
-
-    // 🛡️ HARD-CODED STABLE FALLBACKS (If discovery fails)
-    const defaults = isPro
-        ? ["gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-pro"]
-        : ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
-
-    if (liveModels.length === 0) {
-        return defaults;
-    }
-
-    const sorted = [...liveModels].sort((a: any, b: any) => rankModelStability(b) - rankModelStability(a));
-    const cleanName = (model: any) => model.name.replace('models/', '');
-
-    let candidates: string[] = [];
-
-    if (isPro) {
-        candidates = sorted.filter((m: any) => m.name.toLowerCase().includes('pro')).map(cleanName);
-    } else {
-        candidates = sorted.filter((m: any) => m.name.toLowerCase().includes('flash')).map(cleanName);
-    }
-
-    // Was an unconditional merge with the hardcoded defaults above, every
-    // single call — meaning long-deprecated model ids (gemini-1.5-*,
-    // gemini-1.0-pro) always sat in the final candidate list even when live
-    // discovery found perfectly good current models, and any caller using
-    // more than the first couple of candidates (getAiResponse's domain-config
-    // branch passes this whole list straight to GeminiProvider.chat) could
-    // genuinely land on a dead model id. Only reached now if live discovery
-    // actually found nothing in this tier at all.
-    return candidates.length > 0 ? candidates : defaults;
-};
 
 // 📋 Live Free/Premium text-model catalog — sourced entirely from
 // OpenRouter's own /models endpoint, tiered by OpenRouter's own real pricing
 // data (not a guessed name allowlist). No model id is ever hardcoded here —
 // whatever OpenRouter actually offers today is what gets listed today. The
-// "Dynamic (Best Fit)" entry stays a client-side sentinel (added in
-// AiProviderSelector.kt, never sent from here) that routes straight to the
-// app's own Gemini key — see isGoogleModel's 'dynamic' handling in
-// getAiResponse — so dropping direct-Gemini catalog entries here doesn't
-// remove direct-Gemini access, just the separate always-listed duplicates.
+// app's own Gemini key is no longer used for any app-key text chat at all —
+// every app-key request, 'dynamic' or a specific model id, goes through
+// OpenRouter (see getAiResponse); 'dynamic' resolves to
+// DEFAULT_RELIABLE_MODEL_ID there as a safety net for any stray caller still
+// sending it, but the client no longer sends it either (AiProviderSelector.kt
+// sends a real OpenRouter id directly).
 const getLiveOpenRouterModels = async (): Promise<any[]> => {
     const openRouterKey = process.env.OPENROUTER_API_KEY;
     if (!openRouterKey) return [];
@@ -264,13 +178,29 @@ const getLiveOpenRouterModels = async (): Promise<any[]> => {
                 const promptPrice = Number(m.pricing?.prompt ?? 0);
                 const completionPrice = Number(m.pricing?.completion ?? 0);
                 const isFree = (promptPrice === 0 && completionPrice === 0) || m.id.toLowerCase().endsWith(':free');
+                // OpenRouter's own catalog already reports real modalities per
+                // model (confirmed directly against /api/v1/models) -- this
+                // used to hardcode every model to imageGen:false/videoGen:false
+                // regardless of what it actually supports, which is why
+                // vision/image-edit-capable models (e.g. the gemini-nano-banana
+                // family, proxied through OpenRouter) were invisible to any
+                // feature that needs to find one. No OpenRouter model has
+                // video output today, so videoGen stays hardcoded false here.
+                const inputModalities: string[] = m.architecture?.input_modalities || [];
+                const outputModalities: string[] = m.architecture?.output_modalities || [];
                 return {
                     id: m.id,
                     name: m.name || m.id,
                     provider: 'openrouter',
                     isProOnly: !isFree,
                     price: isFree ? 'Free' : 'PRO',
-                    capabilities: { text: true, imageGen: false, videoGen: false, voice: false }
+                    capabilities: {
+                        text: true,
+                        vision: inputModalities.includes('image'),
+                        imageGen: outputModalities.includes('image'),
+                        videoGen: false,
+                        voice: false
+                    }
                 };
             });
     } catch (e: any) {
@@ -294,19 +224,20 @@ export const getAvailableModels = async () => {
         // now only serves the paid version of this model.
         models = [{
             id: 'google/gemma-4-31b-it:free', name: 'Gemma 4 31B (Free)', provider: 'openrouter',
-            isProOnly: false, price: 'Free', capabilities: { text: true, imageGen: false, videoGen: false, voice: false }
+            isProOnly: false, price: 'Free', capabilities: { text: true, vision: false, imageGen: false, videoGen: false, voice: false }
         }];
     }
 
-    // "Gemini Image Edit" and the free DOMAIN_CONFIGS entries below were
-    // always listed with price:'Free' regardless of whether this server
-    // actually has a working Gemini key -- a free-tier user could see and
-    // pick an option that was guaranteed to fail with "...is not
-    // configured." every time, with no way to know why from the list
-    // itself. Both only ever hit geminiKeyForGeneration (never OpenRouter),
-    // so gate their presence in the catalog on that same key actually
-    // being set, the same thing that gates whether the call itself works.
+    // Veo (VIDEO_GEN_MODEL_ID) is the one remaining catalog entry that still
+    // only ever hits geminiKeyForGeneration (no OpenRouter equivalent exists
+    // -- confirmed zero video-output models in OpenRouter's catalog).
+    // Imagen, Image Edit, and the DOMAIN_CONFIGS entries all route through
+    // OpenRouter now (see getAiResponse) -- gating them on geminiConfigured
+    // would hide/mislabel them on a server that dropped its Gemini key
+    // entirely but still has OpenRouter configured, which is exactly the
+    // target setup now.
     const geminiConfigured = !!process.env.GEMINI_API_KEY;
+    const openRouterConfigured = !!process.env.OPENROUTER_API_KEY;
 
     // 🎨 Free & Pro Generation models (Pollinations, Hugging Face, Imagen, Veo)
     models = [
@@ -340,8 +271,14 @@ export const getAvailableModels = async () => {
             // ai_pro now auto-routes here server-side too (see getAiResponse),
             // this entry just makes the free option directly selectable/visible
             // rather than only reachable as an invisible fallback.
-            id: 'huggingface-video',
-            name: 'Hugging Face (Free Text-to-Video)',
+            // Hugging Face's own Inference API (the old 'huggingface-video'
+            // entry this replaces) stopped being free entirely -- confirmed
+            // directly, a keyless call now 401s. This is the one remaining
+            // free video path: a public ZeroGPU Space (Gradio, queue-based),
+            // sharing a small (~5 min/day) GPU-time quota across every user
+            // of the app -- see zeroGpuVideoService.ts.
+            id: 'zerogpu-animation',
+            name: 'Free Animator (Limited Daily Quota)',
             provider: 'huggingface',
             isProOnly: false,
             price: 'Free',
@@ -382,11 +319,11 @@ export const getAvailableModels = async () => {
             price: 'Free',
             capabilities: { text: true, imageGen: true, videoGen: false, voice: false }
         }))
-    // Every entry above with provider:'google' calls geminiKeyForGeneration
-    // with no other path -- if that key isn't set, all of them (free and
-    // PRO alike) fail identically, so none belong in a catalog implying
-    // they're currently usable.
-    ].filter(m => m.provider !== 'google' || geminiConfigured);
+    ].filter(m => {
+        if (m.id === VIDEO_GEN_MODEL_ID) return geminiConfigured; // Veo -- still Gemini-only, no OpenRouter equivalent
+        if (m.provider === 'google') return openRouterConfigured; // Imagen/Image Edit/domain-configs -- now OpenRouter-backed
+        return true;
+    });
 
     // Return the full catalog regardless of tier — isProOnly is metadata for the
     // client to lock/badge against, not a server-side visibility filter. The
@@ -461,58 +398,6 @@ export const generateHuggingFaceImage = async (prompt: string, token?: string): 
     }
 };
 
-/**
- * 🎬 Free Video Generation via Hugging Face Inference API (ModelScope
- * text-to-video) — the free-tier counterpart to Veo, same keyless pattern as
- * generateHuggingFaceImage above. Free HF inference models commonly return a
- * 503 with an `estimated_time` while they cold-start from standby; this is
- * the normal first-call experience for a low-traffic free model, not an
- * error condition, so one bounded retry after that wait is part of making
- * this actually usable rather than "works maybe 1 in 3 tries."
- */
-export const generateHuggingFaceVideo = async (prompt: string, token?: string): Promise<AiResponse> => {
-    const hfToken = token || process.env.HUGGINGFACE_API_KEY;
-    // Same retired-host fix as generateHuggingFaceImage above.
-    const hfUrl = 'https://router.huggingface.co/hf-inference/models/damo-vilab/text-to-video-ms-1.7b';
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (hfToken) headers['Authorization'] = `Bearer ${hfToken}`;
-
-    const attempt = async (): Promise<AiResponse> => {
-        const response = await axios.post(
-            hfUrl,
-            { inputs: prompt },
-            { headers, responseType: 'arraybuffer', timeout: 90000 }
-        );
-        const videoUrl = buildMediaUrl(storeMediaBase64(Buffer.from(response.data).toString('base64'), 'video/mp4'));
-        return { content: 'Video generated via Hugging Face (free engine)', provider: 'huggingface-video', success: true, generatedVideoUrl: videoUrl };
-    };
-
-    try {
-        return await attempt();
-    } catch (e: any) {
-        // A cold-starting model answers with JSON (not video bytes), but
-        // responseType:'arraybuffer' means axios hands it back as a Buffer
-        // regardless — have to parse it back to text to read estimated_time.
-        const raw = e.response?.data;
-        let estimatedTime: number | undefined;
-        if (Buffer.isBuffer(raw)) {
-            try { estimatedTime = JSON.parse(raw.toString('utf-8'))?.estimated_time; } catch { /* not JSON — a real failure */ }
-        }
-        if (e.response?.status === 503 && estimatedTime) {
-            const waitMs = Math.min(estimatedTime * 1000, 25000);
-            logger.info(`⏳ Free video engine cold-starting (~${estimatedTime}s) — retrying once...`);
-            await new Promise(r => setTimeout(r, waitMs));
-            try {
-                return await attempt();
-            } catch (retryErr: any) {
-                logger.error('❌ Free video generation failed after retry:', retryErr.message);
-                return { content: '', provider: 'huggingface-video', success: false, error: 'Free video engine is warming up — try again in about a minute.' };
-            }
-        }
-        logger.error('❌ Free video generation error:', e.message);
-        return { content: '', provider: 'huggingface-video', success: false, error: `Free video generation failed: ${e.message}` };
-    }
-};
 
 /**
  * 📄 Real PDF generation for the [FILE_REQUEST: ...] tag. This used to be
@@ -623,85 +508,22 @@ const attachGeneratedMedia = async (content: string, provider: string, grounding
     return { content, provider, success: true, groundingCitations };
 };
 
-/**
- * 🖼️ Imagen 3 (synchronous, single REST call).
- */
-const generateImage = async (prompt: string, apiKey: string): Promise<AiResponse> => {
-    try {
-        const response = await axios.post(
-            `${GOOGLE_AI_BASE_URL}/models/${IMAGE_GEN_MODEL_ID}:predict?key=${apiKey}`,
-            { instances: [{ prompt }], parameters: { sampleCount: 1 } }
-        );
-        const prediction = response.data?.predictions?.[0];
-        if (!prediction?.bytesBase64Encoded) {
-            return { content: '', provider: IMAGE_GEN_MODEL_ID, success: false, error: 'Imagen returned no image data.' };
-        }
-        return {
-            content: '',
-            provider: IMAGE_GEN_MODEL_ID,
-            success: true,
-            generatedImageBase64: prediction.bytesBase64Encoded,
-            generatedImageMimeType: prediction.mimeType || 'image/png'
-        };
-    } catch (error: any) {
-        logger.error('❌ Imagen generation failed:', error.response?.data || error.message);
-        return {
-            content: '', provider: IMAGE_GEN_MODEL_ID, success: false,
-            error: error.response?.data?.error?.message || error.message
-        };
-    }
-};
-
-/**
- * 🖌️ Image EDITING (not generation from scratch) — input image + instruction
- * ("change the background to a beach", "turn the person into a fox") via
- * Gemini's multimodal generateContent with image output. This is a genuinely
- * different capability from Imagen's text-to-image :predict call above, and
- * from Veo's video generation — it takes an existing image and transforms it.
- *
- * UNVERIFIED: Gemini's image-output ("nano banana") models and their exact
- * current model id are a newer, faster-moving surface than text chat —
- * confirm IMAGE_EDIT_MODEL_ID is still correct against a live account before
- * relying on this; Google renames/versions these relatively often.
- */
-const editImage = async (prompt: string, imageDatas: string[], mimeTypes: string[], apiKey: string): Promise<AiResponse> => {
-    try {
-        const response = await axios.post(
-            `${GOOGLE_AI_BASE_URL}/models/${IMAGE_EDIT_MODEL_ID}:generateContent?key=${apiKey}`,
-            {
-                contents: [{
-                    // Gemini's generateContent accepts several inline_data image
-                    // parts in one request — this is what lets a character
-                    // reference image (or any extra attached image) actually
-                    // influence the edit, instead of only ever seeing imageDatas[0].
-                    parts: [
-                        { text: prompt },
-                        ...imageDatas.map((data, i) => ({ inline_data: { mime_type: mimeTypes[i] || 'image/jpeg', data } }))
-                    ]
-                }],
-                generationConfig: { responseModalities: ['IMAGE'] }
-            }
-        );
-        const parts = response.data?.candidates?.[0]?.content?.parts || [];
-        const imagePart = parts.find((p: any) => p.inlineData || p.inline_data);
-        const inline = imagePart?.inlineData || imagePart?.inline_data;
-        if (!inline?.data) {
-            return { content: '', provider: IMAGE_EDIT_MODEL_ID, success: false, error: 'Model returned no edited image.' };
-        }
-        return {
-            content: '',
-            provider: IMAGE_EDIT_MODEL_ID,
-            success: true,
-            generatedImageBase64: inline.data,
-            generatedImageMimeType: inline.mimeType || inline.mime_type || 'image/png'
-        };
-    } catch (error: any) {
-        logger.error('❌ Image edit failed:', error.response?.data || error.message);
-        return {
-            content: '', provider: IMAGE_EDIT_MODEL_ID, success: false,
-            error: error.response?.data?.error?.message || error.message
-        };
-    }
+// Image generate (no imageDatas) or edit (imageDatas present), via
+// OpenRouterProvider's image-capable-model support -- replaces what used to
+// be a direct call to Gemini's own REST API (generateImage/editImage) for
+// the app's own (non-BYOK) key. One shared helper since generate and edit
+// are the same call shape on OpenRouter's side, only imageDatas differs.
+const generateVisualViaOpenRouter = async (
+    prompt: string, openRouterKey: string, imageDatas?: string[], imageMimeTypes?: string[]
+): Promise<{ success: boolean; imageBase64?: string; imageMimeType?: string; error?: string }> => {
+    const result = await OpenRouterProvider.chat({
+        systemInstruction: 'You are an image generation/editing assistant. Produce the requested image directly.',
+        history: [], prompt, apiKey: openRouterKey,
+        modelCandidates: [DEFAULT_VISUAL_MODEL_ID], imageDatas, imageMimeTypes
+    });
+    if (!result.success) return { success: false, error: result.error };
+    if (!result.generatedImageBase64) return { success: false, error: 'Model returned no image.' };
+    return { success: true, imageBase64: result.generatedImageBase64, imageMimeType: result.generatedImageMimeType || 'image/png' };
 };
 
 /**
@@ -781,6 +603,7 @@ export const getAiResponse = async (
     imageStyle?: string
 ): Promise<AiResponse> => {
     const geminiKeyForGeneration = process.env.GEMINI_API_KEY;
+    const openRouterKeyForVisual = process.env.OPENROUTER_API_KEY;
     const styledImagePrompt = applyImageStyle(prompt, imageStyle);
     // Scene Mode's keyframe images, pulled out by role rather than position —
     // shared by every video path below (app's own Veo, BYOK video-edit, BYOK
@@ -822,8 +645,14 @@ export const getAiResponse = async (
     if (provider === 'huggingface') {
         return generateHuggingFaceImage(styledImagePrompt);
     }
-    if (provider === 'huggingface-video') {
-        return generateHuggingFaceVideo(styledImagePrompt);
+    // 'huggingface-video' is a retired catalog id (Hugging Face's own
+    // Inference API stopped being free entirely, confirmed directly) --
+    // repointed to the new free engine rather than left dead, in case a
+    // stale client cache still sends it.
+    if (provider === 'huggingface-video' || provider === 'zerogpu-animation') {
+        const zgResult = await generateFreeAnimation(styledImagePrompt);
+        if (!zgResult.success) return { content: '', provider, success: false, error: zgResult.error };
+        return { content: '', provider, success: true, generatedVideoUrl: zgResult.videoUrl };
     }
     if (provider === IMAGE_GEN_MODEL_ID) {
         // If free user (no ai_pro add-on), route to free Pollinations/HuggingFace engine
@@ -846,8 +675,10 @@ export const getAiResponse = async (
                 return { content: '', provider: `custom-image:${config.label}`, success: true, generatedImageUrl: result.imageUrl };
             }
         }
-        if (!geminiKeyForGeneration) return generatePollinationsImage(styledImagePrompt);
-        return generateImage(styledImagePrompt, geminiKeyForGeneration);
+        if (!openRouterKeyForVisual) return generatePollinationsImage(styledImagePrompt);
+        const visualResult = await generateVisualViaOpenRouter(styledImagePrompt, openRouterKeyForVisual);
+        if (!visualResult.success) return { content: '', provider: IMAGE_GEN_MODEL_ID, success: false, error: visualResult.error };
+        return { content: '', provider: IMAGE_GEN_MODEL_ID, success: true, generatedImageBase64: visualResult.imageBase64, generatedImageMimeType: visualResult.imageMimeType };
     }
     if (provider === VIDEO_GEN_MODEL_ID) {
         // Mirrors IMAGE_GEN_MODEL_ID's hasAddon gate + free-engine fallback
@@ -860,8 +691,10 @@ export const getAiResponse = async (
         // that's the user's own key, not ours.
         const hasAiProForVideo = user?.deviceId ? await hasAddon(user.deviceId, 'ai_pro') : false;
         if (!hasAiProForVideo && !user?.activeVideoGenConfigId) {
-            logger.info('🎬 Free user video generation -> routing to Hugging Face free engine');
-            return generateHuggingFaceVideo(styledImagePrompt);
+            logger.info('🎬 Free user video generation -> routing to free ZeroGPU engine');
+            const zgResult = await generateFreeAnimation(styledImagePrompt);
+            if (!zgResult.success) return { content: '', provider: VIDEO_GEN_MODEL_ID, success: false, error: zgResult.error };
+            return { content: '', provider: VIDEO_GEN_MODEL_ID, success: true, generatedVideoUrl: zgResult.videoUrl };
         }
         if (user?.activeVideoGenConfigId) {
             const config = await AiProviderConfig.findOne({ where: { id: user.activeVideoGenConfigId, deviceId: user.deviceId } });
@@ -884,11 +717,15 @@ export const getAiResponse = async (
         return generateVideo(styledImagePrompt, geminiKeyForGeneration, startImageBase64, endImageBase64, videoDurationSeconds, videoAspectRatio, videoResolution);
     }
     if (provider === IMAGE_EDIT_MODEL_ID) {
-        if (!geminiKeyForGeneration) return { content: '', provider, success: false, error: 'Image editing is not configured.' };
+        if (!openRouterKeyForVisual) return { content: '', provider, success: false, error: 'Image editing is not configured.' };
         if (!imageDatas || imageDatas.length === 0) return { content: '', provider, success: false, error: 'Attach an image to edit.' };
         // All attached images go through (not just imageDatas[0]) so a character
         // reference image can actually influence the edit.
-        return editImage(prompt, imageDatas, imageDatas.map((_, i) => imageMimeTypes?.[i] || 'image/jpeg'), geminiKeyForGeneration);
+        const editResult = await generateVisualViaOpenRouter(
+            prompt, openRouterKeyForVisual, imageDatas, imageDatas.map((_, i) => imageMimeTypes?.[i] || 'image/jpeg')
+        );
+        if (!editResult.success) return { content: '', provider, success: false, error: editResult.error };
+        return { content: '', provider, success: true, generatedImageBase64: editResult.imageBase64, generatedImageMimeType: editResult.imageMimeType };
     }
     const domainConfig = DOMAIN_CONFIGS[provider];
     if (domainConfig) {
@@ -899,28 +736,31 @@ export const getAiResponse = async (
         // free engine rather than refusing them outright. The actual
         // Pro/free split for this flow now happens at generation time
         // below, same shape as those.
-        if (!geminiKeyForGeneration) return { content: '', provider, success: false, error: `${domainConfig.displayName} is not configured.` };
+        if (!openRouterKeyForVisual) return { content: '', provider, success: false, error: `${domainConfig.displayName} is not configured.` };
 
         // Abuse-prevention safety valve, not a billing quota — see
         // domainRateLimiter.ts. Checked after the Pro gate (never blocks a
-        // non-paying rejection early) and before spending a Gemini call.
+        // non-paying rejection early) and before spending a call.
         const limitError = checkDomainRateLimit(user?.deviceId ?? undefined);
         if (limitError) return { content: '', provider, success: false, error: limitError };
 
-        // Always the app's own Gemini key, never the user's BYOK chat
-        // provider — BYOK OpenAI/Anthropic silently drop image attachments
-        // (see openAiCompatibleProvider.ts/anthropicProvider.ts), so this is
-        // the only reliable way to actually read the user's sketch.
+        // Routed through OpenRouter's vision-capable default model now
+        // (confirmed via OpenRouter's own /api/v1/models to accept image
+        // input), not a direct Gemini call -- BYOK OpenAI/Anthropic still
+        // silently drop image attachments (see
+        // openAiCompatibleProvider.ts/anthropicProvider.ts), which is why
+        // this stays on the app's own key rather than the user's BYOK chat
+        // provider, same reasoning as before, different billing target.
         const domainHistory = history.map((m: any) => ({ role: m.role, content: m.content }));
-        const chatResult = await GeminiProvider.chat({
+        const chatResult = await OpenRouterProvider.chat({
             systemInstruction: domainConfig.systemInstruction,
             history: domainHistory,
             prompt: confirmArchRender
                 ? `${prompt}\n\n(The user confirmed this understanding and wants the image generated now: ${archUnderstanding || '{}'})`
                 : prompt,
-            apiKey: geminiKeyForGeneration,
-            modelCandidates: await getRankedGeminiModels(true),
-            imageDatas, imageMimeTypes, audioData
+            apiKey: openRouterKeyForVisual,
+            modelCandidates: [DEFAULT_VISUAL_MODEL_ID],
+            imageDatas, imageMimeTypes
         });
 
         if (!chatResult.success) return { content: '', provider, success: false, error: chatResult.error };
@@ -951,21 +791,22 @@ export const getAiResponse = async (
         const hasAiProForDomain = domainConfig.requiresAddon && user?.deviceId
             ? await hasAddon(user.deviceId, domainConfig.requiresAddon)
             : !domainConfig.requiresAddon;
-        const imageResult = !hasAiProForDomain
-            ? await generatePollinationsImage(renderPrompt)
-            : sketchEntries.length > 0
-                ? await editImage(renderPrompt, sketchEntries.map(e => e.data), sketchEntries.map(e => e.mimeType), geminiKeyForGeneration)
-                : await generateImage(renderPrompt, geminiKeyForGeneration);
+        if (!hasAiProForDomain) {
+            const freeImageResult = await generatePollinationsImage(renderPrompt);
+            if (!freeImageResult.success) return { content: chatResult.content, provider, success: true, error: freeImageResult.error };
+            return { ...freeImageResult, content: chatResult.content, provider };
+        }
+        const visualResult = sketchEntries.length > 0
+            ? await generateVisualViaOpenRouter(renderPrompt, openRouterKeyForVisual, sketchEntries.map(e => e.data), sketchEntries.map(e => e.mimeType))
+            : await generateVisualViaOpenRouter(renderPrompt, openRouterKeyForVisual);
 
-        if (!imageResult.success) return { content: chatResult.content, provider, success: true, error: imageResult.error };
-        return { ...imageResult, content: chatResult.content, provider };
+        if (!visualResult.success) return { content: chatResult.content, provider, success: true, error: visualResult.error };
+        return { content: chatResult.content, provider, success: true, generatedImageBase64: visualResult.imageBase64, generatedImageMimeType: visualResult.imageMimeType };
     }
 
-    const geminiKey = process.env.GEMINI_API_KEY;
     const openRouterKey = process.env.OPENROUTER_API_KEY;
 
     let activeProvider = provider;
-    const isGoogleModel = !activeProvider.includes('/') && activeProvider !== 'openrouter';
 
     const persona = user?.aiPersona || 'Shadow';
     const audience = user?.aiAudience || 'None';
@@ -1011,6 +852,7 @@ export const getAiResponse = async (
     - You have internal knowledge up to 2024 and Real-Time Google Search access.
     - If asked to create a PDF or file, append "[FILE_REQUEST: type=pdf, title=FILENAME]" to your response.
     - If asked to draw, generate, or create an image, append "[INLINE_MEDIA: style=STYLE, prompt=DESCRIPTION]" to your response, where DESCRIPTION is a detailed rendering of what to draw and STYLE is one of: ${Object.keys(IMAGE_STYLE_DESCRIPTORS).join(', ')} (pick "realistic" if the user didn't ask for a specific style). Use this tag SILENTLY — the user only sees the resulting image, never the tag text.
+    - You may also use this same tag on your own initiative, without being asked, when your reply is explaining or describing something visual and a picture would genuinely help the user understand (e.g. describing a place, a structure, a scene, a diagram-like concept). Use judgment — this is not for every message, only when an image actually adds something real.
 
     Current Date/Time: ${new Date().toUTCString()}.`;
 
@@ -1064,49 +906,12 @@ export const getAiResponse = async (
         }
     }
 
-    // --- App-key path (curated models) — behavior preserved exactly ---
+    // --- App-key path: OpenRouter only (BYOK's own 'gemini' case above is
+    // the one place this app still touches Gemini outside a user's own key).
+    // The app's own Gemini key was removed from this path entirely -- every
+    // app-key request, whatever model id it names, goes straight through
+    // OpenRouter now.
 
-    if (isGoogleModel && geminiKey) {
-        let targetModel = activeProvider === 'dynamic' ? "" : activeProvider;
-        // Gated on the specific ai_pro add-on now, not the generic isPro flag
-        // (which only means "has any add-on" — see addonService.ts).
-        const hasAiPro = user?.deviceId ? await hasAddon(user.deviceId, 'ai_pro') : false;
-        const rankedCandidates = await getRankedGeminiModels(hasAiPro);
-
-        if (!targetModel || targetModel === 'dynamic') {
-            targetModel = rankedCandidates[0] || "gemini-2.5-flash";
-        }
-
-        const modelsToTry: string[] = [targetModel];
-        rankedCandidates.slice(0, 2).forEach((m: any) => {
-            if (!modelsToTry.includes(m)) modelsToTry.push(m);
-        });
-
-        const geminiHistory = history.map((m: any) => ({ role: m.role, content: m.content }));
-        const result = await GeminiProvider.chat({
-            systemInstruction, history: geminiHistory, prompt, apiKey: geminiKey,
-            modelCandidates: modelsToTry, imageDatas, imageMimeTypes, audioData
-        });
-
-        if (result.success) {
-            return await attachGeneratedMedia(result.content, result.modelUsed, result.groundingCitations);
-        }
-
-        // 🚨 ULTIMATE EMERGENCY PIVOT: If all Google candidates fail, try OpenRouter as a bridge.
-        if (openRouterKey) {
-            logger.error(`🚨 Global Google failure. Pivoting to OpenRouter bridge...`);
-            return await getAiResponse(prompt, 'google/gemini-2.0-flash-001', history, user, imageDatas, audioData);
-        }
-
-        return {
-            content: '',
-            provider: 'emergency',
-            success: false,
-            error: `AI SYSTEMS OFFLINE. Last Internal Error: ${result.error}`
-        };
-    }
-
-    // --- OpenRouter Standard Execution (With Failover) ---
     if (!openRouterKey) return { content: '', provider: activeProvider, success: false, error: "AI Key missing." };
 
     // Every free Llama/deepseek-r1 candidate previously here (including the
@@ -1117,7 +922,7 @@ export const getAiResponse = async (
     // Replaced with models confirmed actually live right now via the same
     // check, not another guess.
     const orModels = [
-        activeProvider === 'dynamic' || activeProvider.includes('gemini-flash') ? 'google/gemini-2.0-flash-001' : activeProvider,
+        activeProvider === 'dynamic' ? DEFAULT_RELIABLE_MODEL_ID : activeProvider,
         'google/gemma-4-31b-it:free',
         'nvidia/nemotron-3-ultra-550b-a55b:free',
         'nvidia/nemotron-3.5-lightning:free'
@@ -1125,22 +930,20 @@ export const getAiResponse = async (
 
     const orHistory = history.map((m: any) => ({ role: m.role, content: m.content }));
     const orResult = await OpenRouterProvider.chat({
-        systemInstruction, history: orHistory, prompt, apiKey: openRouterKey, modelCandidates: orModels
+        systemInstruction, history: orHistory, prompt, apiKey: openRouterKey, modelCandidates: orModels,
+        imageDatas, imageMimeTypes
     });
 
     if (orResult.success) {
-        return await attachGeneratedMedia(orResult.content, orResult.modelUsed);
-    }
-
-    // Mirror the Gemini->OpenRouter emergency pivot in the other direction —
-    // OpenRouter's free catalog rotates/deprecates models often, so a selected
-    // free model id (or every item in the fallback chain) can go stale and dead-end
-    // the whole request with nothing to show, even though the app's own Gemini key
-    // could still answer. Guard against infinite recursion since isGoogleModel
-    // already short-circuits normal Gemini-model requests above this branch.
-    if (geminiKey && isGoogleModel === false && activeProvider !== 'gemini-1.5-flash') {
-        logger.error(`🚨 Global OpenRouter failure (${orResult.error}). Pivoting to Gemini bridge...`);
-        return await getAiResponse(prompt, 'gemini-1.5-flash', history, user, imageDatas, audioData);
+        const mediaResult = await attachGeneratedMedia(orResult.content, orResult.modelUsed);
+        // A vision/edit-capable OpenRouter model (gemini-nano-banana family,
+        // gpt-5.4-image-2, etc) can return its own generated/edited image
+        // directly on the chat response -- separate from attachGeneratedMedia's
+        // [INLINE_MEDIA] tag mechanism, which only ever calls Pollinations.
+        if (orResult.generatedImageBase64) {
+            return { ...mediaResult, generatedImageBase64: orResult.generatedImageBase64, generatedImageMimeType: orResult.generatedImageMimeType };
+        }
+        return mediaResult;
     }
 
     return { content: '', provider: activeProvider, success: false, error: orResult.error };
