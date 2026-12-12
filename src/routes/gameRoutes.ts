@@ -6,11 +6,17 @@ const router = Router();
 
 const APP_URL = process.env.APP_URL || 'https://mistreal-backend.onrender.com';
 
-/** Resolves either sourceType into the one URL the client actually loads. */
-const toPlayUrl = (game: Game): string =>
-    game.sourceType === 'hosted'
-        ? `${APP_URL}/games-static/${game.hostedSlug}/index.html`
-        : (game.externalUrl as string);
+/**
+ * Resolves either WebView sourceType into the one URL the client loads.
+ * 'native' has no URL at all — it's a real Kotlin screen on the client,
+ * routed there by sourceType alone, so this returns '' rather than crashing
+ * on the missing externalUrl/hostedSlug a native entry never sets.
+ */
+const toPlayUrl = (game: Game): string => {
+    if (game.sourceType === 'hosted') return `${APP_URL}/games-static/${game.hostedSlug}/index.html`;
+    if (game.sourceType === 'native') return '';
+    return game.externalUrl as string;
+};
 
 const toSummary = (game: Game) => ({
     id: game.id,
@@ -18,6 +24,7 @@ const toSummary = (game: Game) => ({
     description: game.description,
     thumbnailUrl: game.thumbnailUrl,
     category: game.category,
+    sourceType: game.sourceType,
     playUrl: toPlayUrl(game)
 });
 
@@ -71,6 +78,8 @@ router.post('/', async (req: Request, res: Response) => {
         if (sourceType === 'hosted' && !hostedSlug) {
             return res.status(200).json({ success: false, error: 'hostedSlug is required for sourceType "hosted"' });
         }
+        // 'native' needs neither — it's a real screen shipped in the Android
+        // client itself, matched by title/id on that side, not a URL here.
 
         const game = await Game.create({ title, description, thumbnailUrl, category, sourceType, externalUrl, hostedSlug });
         res.json({ success: true, game: toSummary(game) });

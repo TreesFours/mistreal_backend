@@ -16,7 +16,7 @@ const router = Router();
 // personal-user advert would even point).
 router.post('/', async (req: Request, res: Response) => {
     try {
-        const { deviceId, businessId, title, description, price, category, imageUrl, imageBase64, imageMimeType } = req.body;
+        const { deviceId, businessId, title, description, price, originalPrice, category, imageUrl, imageBase64, imageMimeType } = req.body;
         if (!deviceId || !businessId || !title || !category) {
             return res.status(200).json({ success: false, error: 'deviceId, businessId, title and category are required' });
         }
@@ -43,6 +43,7 @@ router.post('/', async (req: Request, res: Response) => {
             title,
             description: description || null,
             price: price || null,
+            originalPrice: originalPrice || null,
             category,
             imageUrl: resolvedImageUrl
         });
@@ -85,6 +86,7 @@ router.get('/', async (req: Request, res: Response) => {
                     title: a.title,
                     description: a.description,
                     price: a.price,
+                    originalPrice: a.originalPrice,
                     category: a.category,
                     imageUrl: a.imageUrl,
                     createdAt: a.createdAt,
@@ -219,6 +221,7 @@ router.get('/flash', async (_req: Request, res: Response) => {
                 if (!business) return null;
                 return {
                     id: a.id, businessId: a.businessId, title: a.title, price: a.price,
+                    originalPrice: a.originalPrice,
                     imageUrl: a.imageUrl, ownerName: business.ownerName || business.name,
                     ownerDeviceId: business.ownerDeviceId
                 };

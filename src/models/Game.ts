@@ -15,7 +15,10 @@ export class Game extends Model {
     public description!: string | null;
     public thumbnailUrl!: string | null;
     public category!: string | null;
-    public sourceType!: 'external' | 'hosted';
+    // 'native' is a real Kotlin screen shipped in the Android client itself
+    // (see NativeRunnerScreen) — has no externalUrl/hostedSlug, just a title
+    // the client matches on to route away from the WebView entirely.
+    public sourceType!: 'external' | 'hosted' | 'native';
     public externalUrl!: string | null;
     public hostedSlug!: string | null;
     public isActive!: boolean;

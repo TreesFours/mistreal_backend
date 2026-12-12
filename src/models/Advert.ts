@@ -20,6 +20,12 @@ export class Advert extends Model {
     // existing "let the client format currency" convention rather than
     // inventing a currency/precision model this app doesn't have elsewhere.
     public price!: string | null;
+    // Optional, seller-set "was" price shown struck through next to `price`
+    // when present — same free-string convention as `price` itself (no
+    // currency/precision model to parse against). Null means "no discount
+    // claimed," not "discount is zero" — the client only renders a badge
+    // when this is actually set, never a fabricated one.
+    public originalPrice!: string | null;
     // Free string, not an enum — matches Business.category exactly (the
     // Android client's BusinessCategories list is UI-only, never enforced
     // server-side for Business either).
@@ -46,6 +52,7 @@ Advert.init({
     title: { type: DataTypes.STRING, allowNull: false },
     description: { type: DataTypes.TEXT, allowNull: true },
     price: { type: DataTypes.STRING, allowNull: true },
+    originalPrice: { type: DataTypes.STRING, allowNull: true },
     category: { type: DataTypes.STRING, allowNull: false },
     imageUrl: { type: DataTypes.STRING, allowNull: true },
     status: { type: DataTypes.STRING, defaultValue: 'active' },
