@@ -58,8 +58,14 @@ export class IntelligenceService {
                 }));
             }
 
-            // 4. Fetch Pinned Intel
-            const pinned = await PinnedIntel.findAll({ where: { firebaseUid } });
+            // 4. Fetch Pinned Intel — guarded on resolvedUid, not the raw
+            // param: Sequelize throws on an explicit `undefined` WHERE value
+            // ("has invalid undefined value"), and since this whole function
+            // has one broad try/catch below, that throw was discarding every
+            // buffer already fetched above and returning [] outright for any
+            // request that omitted BOTH deviceId and firebaseUid — the real
+            // cause of "the whole feed is empty," not a buffer/sync problem.
+            const pinned = resolvedUid ? await PinnedIntel.findAll({ where: { firebaseUid: resolvedUid } }) : [];
             const pinnedTitles = pinned.map((p: any) => p.itemTitle);
 
             // 5. Prepare Categories (Filtering out pinned items so they don't appear twice)
