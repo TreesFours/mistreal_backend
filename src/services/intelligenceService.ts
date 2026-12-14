@@ -681,15 +681,54 @@ export class IntelligenceService {
     // this per-result (20 results x an editions.json lookup each would make
     // every search multiple seconds slower for links most results will
     // never need).
-    static async getReadableBookUrl(workKey: string): Promise<string> {
+    static async getReadableBookUrl(workKey: string): Promise<{ url: string; pdfUrl: string | null; pdfSizeBytes: number | null }> {
         const catalogUrl = `https://openlibrary.org${workKey}`;
         try {
             const editionsResp = await axios.get(`https://openlibrary.org${workKey}/editions.json`, { timeout: 5000 });
             const editions = editionsResp.data?.entries || [];
             const readable = editions.find((e: any) => e.ocaid);
-            return readable ? `https://archive.org/details/${readable.ocaid}` : catalogUrl;
+            if (!readable) return { url: catalogUrl, pdfUrl: null, pdfSizeBytes: null };
+
+            const ocaid = readable.ocaid;
+            const viewerUrl = `https://archive.org/details/${ocaid}`;
+            const pdf = await this.getOpenPdfForItem(ocaid);
+            return { url: viewerUrl, pdfUrl: pdf?.url ?? null, pdfSizeBytes: pdf?.sizeBytes ?? null };
         } catch (e: any) {
-            return catalogUrl;
+            return { url: catalogUrl, pdfUrl: null, pdfSizeBytes: null };
+        }
+    }
+
+    /**
+     * A PDF file existing in an Archive.org item's file list does NOT mean
+     * it's actually downloadable — confirmed directly (not assumed): most
+     * OpenLibrary-linked scans carry `access-restricted-item: true`
+     * (Controlled Digital Lending — a "Text PDF" is LISTED but 401s without
+     * an active borrow session tied to a real archive.org account, which
+     * this app has no way to hold). Genuinely open items do exist (older
+     * pre-lending-era scans, e.g. the digitallibraryindia collection) and
+     * do serve a real 200 `application/pdf` — but only when
+     * access-restricted-item is unset. Prefers the OCR'd "Text PDF" variant
+     * over "Image Container PDF" (typically far larger, scanned-image-only)
+     * when both exist.
+     */
+    private static async getOpenPdfForItem(ocaid: string): Promise<{ url: string; sizeBytes: number } | null> {
+        try {
+            const metaResp = await axios.get(`https://archive.org/metadata/${ocaid}`, { timeout: 6000 });
+            const meta = metaResp.data?.metadata;
+            if (meta?.['access-restricted-item']) return null;
+
+            const files: any[] = metaResp.data?.files || [];
+            const pdfFiles = files.filter(f => typeof f.name === 'string' && f.name.toLowerCase().endsWith('.pdf'));
+            const textPdf = pdfFiles.find(f => f.format === 'Text PDF');
+            const anyPdf = textPdf || pdfFiles.find(f => f.format === 'Image Container PDF') || pdfFiles[0];
+            if (!anyPdf) return null;
+
+            return {
+                url: `https://archive.org/download/${ocaid}/${anyPdf.name}`,
+                sizeBytes: Number(anyPdf.size) || 0
+            };
+        } catch (e: any) {
+            return null;
         }
     }
 
@@ -749,8 +788,8 @@ export class IntelligenceService {
             });
             const works = response.data?.works || [];
             const candidates = await Promise.all(works.map(async (w: any) => {
-                const url = await this.getReadableBookUrl(w.key);
-                return { w, url, isReadable: url.includes('archive.org/details/') };
+                const resolved = await this.getReadableBookUrl(w.key);
+                return { w, url: resolved.url, isReadable: resolved.url.includes('archive.org/details/') };
             }));
             const readableOnly = candidates.filter(c => c.isReadable).slice(0, 3);
 

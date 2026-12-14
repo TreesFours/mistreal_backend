@@ -563,8 +563,8 @@ app.get('/api/novels/search', async (req, res) => {
 app.get('/api/novels/read-url', async (req, res) => {
     const { workKey } = req.query;
     if (!workKey || typeof workKey !== 'string') return res.status(400).json({ error: 'workKey is required' });
-    const url = await IntelligenceService.getReadableBookUrl(workKey);
-    res.json({ url });
+    const resolved = await IntelligenceService.getReadableBookUrl(workKey);
+    res.json(resolved);
 });
 
 // 📱 Legacy Social Routes (kept for backward compatibility, ideally move to socialRoutes)
