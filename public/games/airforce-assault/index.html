@@ -87,10 +87,42 @@ try {
   "use strict";
 
   // ---------- Renderer / scene / camera ----------
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  // Never actually confirmed WebGL works on the device before constructing
+  // Three.js -- on a genuinely low-end GPU/WebView, context creation can
+  // either throw (antialias is the first thing to fail on constrained
+  // drivers) or silently hand back a context that never draws anything,
+  // which would explain exactly what's been reported: the HTML/CSS HUD
+  // renders fine (that's not WebGL), the canvas underneath stays black.
+  // Probe explicitly first so a real incompatibility shows a real message
+  // instead of a silent blank screen, and retry without antialiasing
+  // before giving up -- that alone is a common fix on weaker GPUs.
+  const probeCanvas = document.createElement('canvas');
+  const probeGl = probeCanvas.getContext('webgl') || probeCanvas.getContext('experimental-webgl');
+  if (!probeGl) {
+    throw new Error('WebGL is not available on this device (no webgl/experimental-webgl context).');
+  }
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+  } catch (e) {
+    console.warn('WebGLRenderer with antialias failed, retrying without it:', e);
+    renderer = new THREE.WebGLRenderer({ antialias: false });
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   document.body.appendChild(renderer.domElement);
+
+  // Small, unobtrusive one-time diagnostic — if the canvas still renders
+  // black after this fix, this corner text is the next real clue (which
+  // GPU/driver string the device reports) instead of guessing blind again.
+  try {
+    const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
+    const rendererString = dbg ? probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown GPU';
+    const tag = document.createElement('div');
+    tag.style.cssText = 'position:fixed;left:4px;bottom:4px;z-index:11;color:rgba(255,255,255,0.35);font-size:9px;pointer-events:none;max-width:60vw;';
+    tag.textContent = 'GL: ' + rendererString;
+    document.body.appendChild(tag);
+  } catch (e) { /* diagnostic only, never fatal */ }
 
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x0b1030, 20, 140);
