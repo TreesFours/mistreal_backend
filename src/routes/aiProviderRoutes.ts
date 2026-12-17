@@ -369,7 +369,9 @@ router.get('/media-configs', async (req: Request, res: Response) => {
         if (!user) return res.status(404).json({ success: false, error: 'User system unavailable' });
 
         const configs = await AiProviderConfig.findAll({ where: { deviceId, capability } });
-        const activeId = capability === 'image_gen' ? user.activeImageGenConfigId : user.activeVideoGenConfigId;
+        const activeId = capability === 'image_gen' ? user.activeImageGenConfigId
+            : capability === 'video_gen' ? user.activeVideoGenConfigId
+            : user.activeVideoAvatarConfigId;
 
         res.json({
             success: true,
@@ -395,7 +397,8 @@ router.post('/media-configs/activate', validate(mediaProviderActivateSchema), as
         }
 
         if (capability === 'image_gen') user.activeImageGenConfigId = configId ?? null;
-        else user.activeVideoGenConfigId = configId ?? null;
+        else if (capability === 'video_gen') user.activeVideoGenConfigId = configId ?? null;
+        else user.activeVideoAvatarConfigId = configId ?? null;
         await user.save();
 
         res.json({ success: true, activeConfigId: configId ?? null });
@@ -419,6 +422,7 @@ router.delete('/media-configs/:id', async (req: Request, res: Response) => {
         if (user) {
             if (user.activeImageGenConfigId === id) { user.activeImageGenConfigId = null; await user.save(); }
             if (user.activeVideoGenConfigId === id) { user.activeVideoGenConfigId = null; await user.save(); }
+            if (user.activeVideoAvatarConfigId === id) { user.activeVideoAvatarConfigId = null; await user.save(); }
         }
 
         await config.destroy();

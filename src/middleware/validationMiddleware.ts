@@ -162,7 +162,7 @@ export const mediaProviderConfigSchema = z.object({
     body: z.object({
         deviceId: z.string({ required_error: "deviceId is required" }),
         firebaseUid: z.string().optional(),
-        capability: z.enum(['image_gen', 'video_gen'], { required_error: "capability is required" }),
+        capability: z.enum(['image_gen', 'video_gen', 'video_avatar'], { required_error: "capability is required" }),
         label: z.string({ required_error: "label is required" }).min(1).max(60),
         providerType: z.string({ required_error: "providerType is required" }),
         apiKey: z.string({ required_error: "apiKey is required" }).min(10, "apiKey looks too short to be valid"),
@@ -175,7 +175,7 @@ export const mediaProviderActivateSchema = z.object({
     body: z.object({
         deviceId: z.string({ required_error: "deviceId is required" }),
         firebaseUid: z.string().optional(),
-        capability: z.enum(['image_gen', 'video_gen'], { required_error: "capability is required" }),
+        capability: z.enum(['image_gen', 'video_gen', 'video_avatar'], { required_error: "capability is required" }),
         configId: z.number().nullable().optional(), // null/omitted = "Our Recommended"
     })
 });

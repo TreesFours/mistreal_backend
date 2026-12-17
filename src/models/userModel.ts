@@ -96,6 +96,9 @@ export class User extends Model {
     // generating a new one from scratch.
     public activeImageGenConfigId!: number | null;
     public activeVideoGenConfigId!: number | null;
+    // Same pattern, for the Live AI Video Avatar feature — null means "use
+    // the app's own Pro-gated HeyGen key" instead of a user's BYOK one.
+    public activeVideoAvatarConfigId!: number | null;
 
     // Latest FCM registration token for this device — used to wake a
     // backgrounded/killed app for an incoming call (see
@@ -175,6 +178,7 @@ User.init({
 
     activeImageGenConfigId: { type: DataTypes.INTEGER, allowNull: true },
     activeVideoGenConfigId: { type: DataTypes.INTEGER, allowNull: true },
+    activeVideoAvatarConfigId: { type: DataTypes.INTEGER, allowNull: true },
     fcmToken: { type: DataTypes.STRING, allowNull: true }
 }, {
     sequelize,

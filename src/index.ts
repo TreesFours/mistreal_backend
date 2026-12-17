@@ -401,7 +401,8 @@ app.use(express.json({
 }));
 app.use(express.urlencoded({ limit: '100mb', extended: true }));
 
-import liveCamRoutes from './routes/liveCamRoutes';
+import webcamRoutes from './routes/webcamRoutes';
+import liveAvatarRoutes from './routes/liveAvatarRoutes';
 
 // 🔗 Core Routes
 app.use('/api/social', socialRoutes);
@@ -426,7 +427,8 @@ app.use('/api/needs', needRoutes);
 app.use('/api/ads', adRoutes);
 app.use('/api/markets', marketRoutes);
 app.use('/api/games', gameRoutes);
-app.use('/api', liveCamRoutes);
+app.use('/api/webcams', webcamRoutes);
+app.use('/api/live-avatar', liveAvatarRoutes);
 app.use('/games-static', express.static(path.join(__dirname, '../public/games')));
 
 app.get('/', (req, res) => res.send('🚀 Mistreal Backend Running'));

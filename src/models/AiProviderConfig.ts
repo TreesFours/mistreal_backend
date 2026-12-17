@@ -15,7 +15,7 @@ import { sequelize } from '../db';
 export class AiProviderConfig extends Model {
     public id!: number;
     public deviceId!: string;
-    public capability!: string; // 'image_gen' | 'video_gen'
+    public capability!: string; // 'image_gen' | 'video_gen' | 'video_avatar'
     public label!: string; // user-given friendly name, e.g. "My OpenAI Key"
     public providerType!: string; // 'openai' | 'stability' | 'runway' | 'custom' etc.
     public encryptedKey!: string; // AES-256-GCM, never plaintext
