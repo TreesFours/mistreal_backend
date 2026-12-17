@@ -767,9 +767,25 @@ export class IntelligenceService {
             // where the content comes from.
             if (await this.alreadyRefreshedToday('novels')) return;
 
-            // Dynamic Subject Rotation (scifi, fantasy, mystery, history, tech, etc.) with random offset
-            const subjects = ['science_fiction', 'fantasy', 'mystery', 'history', 'technology', 'thriller', 'biography', 'adventure', 'classics', 'philosophy'];
-            const randomSubject = subjects[Math.floor(Math.random() * subjects.length)];
+            // Deterministic day-of-rotation, not random pick — a fully
+            // random choice from a 14-subject pool meant the newer, more
+            // niche subjects below (game theory, art history, etc.) could
+            // go weeks without ever actually coming up. Cycling by day
+            // guarantees every subject in this list gets its real turn on
+            // a predictable schedule instead of leaving it to chance. All
+            // 4 new slugs verified directly against OpenLibrary's subjects
+            // API before adding (real work counts: game_theory 2466,
+            // art_history 1573, probability 474, cognitive_psychology
+            // 2730) — cognitive_bias itself only had 3 works, too thin to
+            // reliably return anything, so cognitive_psychology stands in
+            // for "cognitive bias history and psychology."
+            const subjects = [
+                'science_fiction', 'fantasy', 'mystery', 'history', 'technology', 'thriller',
+                'biography', 'adventure', 'classics', 'philosophy',
+                'game_theory', 'cognitive_psychology', 'art_history', 'probability'
+            ];
+            const dayIndex = Math.floor(Date.now() / 86400000);
+            const randomSubject = subjects[dayIndex % subjects.length];
             const randomOffset = Math.floor(Math.random() * 15);
 
             // Was limit:3 with no readability check -- getReadableBookUrl
