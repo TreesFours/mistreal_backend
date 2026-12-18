@@ -16,14 +16,15 @@ import logger from '../utils/logger';
 const router = Router();
 
 const DEFAULT_HEYGEN_AVATAR_ID = process.env.HEYGEN_DEFAULT_AVATAR_ID || '';
+const DEFAULT_HEYGEN_VOICE_ID = process.env.HEYGEN_DEFAULT_VOICE_ID || undefined;
 
 /** Resolves which HeyGen-compatible API key to use for this device: app-key (Pro) first, then the user's own BYOK 'video_avatar' config. Mirrors aiService.ts's VIDEO_GEN_MODEL_ID gating shape exactly. */
-const resolveApiKey = async (deviceId: string): Promise<{ apiKey: string; avatarId: string } | { error: string }> => {
+const resolveApiKey = async (deviceId: string): Promise<{ apiKey: string; avatarId: string; voiceId?: string } | { error: string }> => {
     const hasAiPro = await hasAddon(deviceId, 'ai_pro');
     if (hasAiPro) {
         const appKey = process.env.HEYGEN_API_KEY;
         if (!appKey) return { error: 'Live Avatar is not configured on this server yet.' };
-        return { apiKey: appKey, avatarId: DEFAULT_HEYGEN_AVATAR_ID };
+        return { apiKey: appKey, avatarId: DEFAULT_HEYGEN_AVATAR_ID, voiceId: DEFAULT_HEYGEN_VOICE_ID };
     }
     const user = await getOrCreateUserInternal(deviceId, undefined);
     if (user?.activeVideoAvatarConfigId) {
@@ -32,7 +33,12 @@ const resolveApiKey = async (deviceId: string): Promise<{ apiKey: string; avatar
             if (config.providerType !== 'heygen') {
                 return { error: `${config.providerType} isn't supported yet for Live Avatar — only HeyGen is wired up today.` };
             }
-            return { apiKey: decrypt(config.encryptedKey), avatarId: config.modelName || DEFAULT_HEYGEN_AVATAR_ID };
+            // A BYOK user's own key has no per-config voice field today (the
+            // schema only has label/providerType/apiKey/baseUrl/modelName,
+            // and modelName is already repurposed as the avatar id here) —
+            // falls back to the app's default voice env var, which is a
+            // reasonable default even on someone else's key.
+            return { apiKey: decrypt(config.encryptedKey), avatarId: config.modelName || DEFAULT_HEYGEN_AVATAR_ID, voiceId: DEFAULT_HEYGEN_VOICE_ID };
         }
     }
     return { error: 'Live Avatar is a Mistreal Pro feature — unlock it in Settings, or add your own HeyGen key as a saved provider.' };
@@ -53,7 +59,7 @@ router.post('/session/start', async (req: Request, res: Response) => {
         if ('error' in resolved) return res.status(200).json({ success: false, error: resolved.error });
         if (!resolved.avatarId) return res.status(200).json({ success: false, error: 'No avatar configured for Live Avatar.' });
 
-        const result = await startHeyGenSession(resolved.apiKey, resolved.avatarId);
+        const result = await startHeyGenSession(resolved.apiKey, resolved.avatarId, resolved.voiceId);
         if (!result.success) return res.status(200).json({ success: false, error: result.error });
 
         activeSessionKeys.set(result.session.sessionId, resolved.apiKey);

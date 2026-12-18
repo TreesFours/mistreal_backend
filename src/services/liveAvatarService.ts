@@ -39,11 +39,20 @@ export interface LiveAvatarTurnResult {
 
 const heygenHeaders = (apiKey: string) => ({ 'X-Api-Key': apiKey, 'Content-Type': 'application/json' });
 
-export const startHeyGenSession = async (apiKey: string, avatarId: string): Promise<{ success: true; session: LiveAvatarSession } | { success: false; error: string }> => {
+export const startHeyGenSession = async (apiKey: string, avatarId: string, voiceId?: string): Promise<{ success: true; session: LiveAvatarSession } | { success: false; error: string }> => {
     try {
         const response = await axios.post(
             `${HEYGEN_BASE_URL}/v1/streaming.new`,
-            { avatar_id: avatarId, version: 'v2' },
+            {
+                avatar_id: avatarId,
+                version: 'v2',
+                // voice_id picks the avatar's TTS voice independent of which
+                // avatar face is selected — confirmed via HeyGen's own docs
+                // (Stream Speech reference). Omitted entirely rather than
+                // sent as undefined/null when not configured, so HeyGen's
+                // own avatar-default voice applies.
+                ...(voiceId ? { voice: { voice_id: voiceId } } : {})
+            },
             { headers: heygenHeaders(apiKey), timeout: 15000 }
         );
         const data = response.data?.data;
