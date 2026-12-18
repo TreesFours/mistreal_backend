@@ -20,7 +20,7 @@ import dotenv from 'dotenv';
 import { Op } from 'sequelize';
 import { getAiResponse, getAvailableModels, extractImageData, extractAttachmentData, extractAudioData, extractVideoData, DOMAIN_PROVIDER_IDS } from './services/aiService';
 import { getSocialSummary, createConnectSession, sendSocialAction } from './services/socialService';
-import { getWeatherData } from './services/weatherService';
+import { getWeatherData, getWeatherForCity } from './services/weatherService';
 import { getDetailedAstroData } from './services/astroService';
 import { IntelligenceService } from './services/intelligenceService';
 import { getLiveDisasters } from './services/disasterService';
@@ -634,6 +634,22 @@ app.get('/api/weather', async (req, res) => {
         console.warn('⚠️ Celestial enrichment on /api/weather failed (weather itself still returned):', e.message);
     }
 
+    res.json(weather);
+});
+
+// Search weather by city name (not the device's own location) — was being
+// done entirely client-side via Android's on-device Geocoder before this,
+// which depends on a geocoding backend that not every device/OEM build
+// actually has, and was never wrapped off the main thread. getWeatherForCity
+// already existed in weatherService.ts (real OpenWeatherMap q=city lookup,
+// Open-Meteo geocoding+forecast fallback with no key) but was dead code —
+// nothing ever called it.
+app.get('/api/weather/search', async (req, res) => {
+    const city = req.query.city as string | undefined;
+    if (!city || !city.trim()) {
+        return res.status(400).json({ summary: 'A city name is required.', location: null, rainExpected: false, timeToRain: null });
+    }
+    const weather = await getWeatherForCity(city.trim());
     res.json(weather);
 });
 
