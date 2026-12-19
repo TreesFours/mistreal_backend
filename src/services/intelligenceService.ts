@@ -469,7 +469,14 @@ export class IntelligenceService {
             // refreshSports above) is a completely separate feature from this
             // sports *news/articles* topic.
             try {
-                const topicCategories = ['technology', 'science', 'entertainment', 'sports'];
+                // 'science' dropped from this native-category batch — see
+                // below. NewsAPI's category=science&country=X is thin for
+                // most non-US/UK countries, in practice dominated by
+                // whatever handful of space/NASA/SpaceX wire stories
+                // happen to be syndicated into that country's feed, so
+                // "science" read as astronomy-only, not a diversity bug in
+                // our own code, a thinness problem in the source itself.
+                const topicCategories = ['technology', 'entertainment', 'sports']
                 const results = await Promise.allSettled(
                     topicCategories.map(cat =>
                         axios.get('https://newsapi.org/v2/top-headlines', {
@@ -485,6 +492,28 @@ export class IntelligenceService {
                 });
             } catch (e: any) {
                 logger.warn(`⚠️ NewsAPI topic-category fetch warning: ${e.message}`);
+            }
+
+            // 🔬 Science — same /v2/everything + title-restricted OR-keyword
+            // shape as the religion topic below, now covering real
+            // subfields (biology, physics, chemistry, neuroscience,
+            // psychology research, environmental science, medicine) instead
+            // of relying on NewsAPI's own thin country-scoped category,
+            // which is why this was reading as astronomy/SpaceX-only before.
+            try {
+                const scienceRes = await axios.get('https://newsapi.org/v2/everything', {
+                    params: {
+                        q: 'science OR biology OR physics OR chemistry OR neuroscience OR "psychology research" OR genetics OR "environmental science" OR astronomy OR geology OR "medical research"',
+                        searchIn: 'title',
+                        language: 'en',
+                        sortBy: 'publishedAt',
+                        apiKey
+                    },
+                    timeout: 8000
+                });
+                allArticles.push(...mapArticles(scienceRes.data?.articles || [], 'science'));
+            } catch (e: any) {
+                logger.warn(`⚠️ NewsAPI science-topic fetch warning: ${e.message}`);
             }
 
             // 🙏 Religion — not one of NewsAPI's native top-headlines category
