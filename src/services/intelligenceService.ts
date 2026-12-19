@@ -892,20 +892,31 @@ export class IntelligenceService {
     // this per-result (20 results x an editions.json lookup each would make
     // every search multiple seconds slower for links most results will
     // never need).
-    static async getReadableBookUrl(workKey: string): Promise<{ url: string; pdfUrl: string | null; pdfSizeBytes: number | null }> {
+    static async getReadableBookUrl(workKey: string): Promise<{ url: string; pdfUrl: string | null; pdfSizeBytes: number | null; status: 'readable' | 'borrow_only' | 'no_scan' }> {
         const catalogUrl = `https://openlibrary.org${workKey}`;
         try {
             const editionsResp = await axios.get(`https://openlibrary.org${workKey}/editions.json`, { timeout: 5000 });
             const editions = editionsResp.data?.entries || [];
             const readable = editions.find((e: any) => e.ocaid);
-            if (!readable) return { url: catalogUrl, pdfUrl: null, pdfSizeBytes: null };
+            // No scanned edition exists anywhere for this work -- a real
+            // dead end (nothing to read, not a bug), not the same as the
+            // borrow-gated case below. Surfaced honestly rather than
+            // silently dumping the user on OpenLibrary's bibliographic-only
+            // page with no explanation of why there's nothing to read there.
+            if (!readable) return { url: catalogUrl, pdfUrl: null, pdfSizeBytes: null, status: 'no_scan' };
 
             const ocaid = readable.ocaid;
             const viewerUrl = `https://archive.org/details/${ocaid}`;
             const pdf = await this.getOpenPdfForItem(ocaid);
-            return { url: viewerUrl, pdfUrl: pdf?.url ?? null, pdfSizeBytes: pdf?.sizeBytes ?? null };
+            // A scan exists but isn't freely downloadable (Controlled
+            // Digital Lending -- see getOpenPdfForItem's own comment) --
+            // archive.org/details IS the real page, it just shows a
+            // "Borrow" gate (free account, no payment) rather than
+            // immediate access, which otherwise looks indistinguishable
+            // from a broken/pointless link.
+            return { url: viewerUrl, pdfUrl: pdf?.url ?? null, pdfSizeBytes: pdf?.sizeBytes ?? null, status: pdf ? 'readable' : 'borrow_only' };
         } catch (e: any) {
-            return { url: catalogUrl, pdfUrl: null, pdfSizeBytes: null };
+            return { url: catalogUrl, pdfUrl: null, pdfSizeBytes: null, status: 'no_scan' };
         }
     }
 
@@ -1016,7 +1027,12 @@ export class IntelligenceService {
             const works = response.data?.works || [];
             const candidates = await Promise.all(works.map(async (w: any) => {
                 const resolved = await this.getReadableBookUrl(w.key);
-                return { w, url: resolved.url, isReadable: resolved.url.includes('archive.org/details/') };
+                // Was resolved.url.includes('archive.org/details/') -- true
+                // for BOTH freely-readable and borrow-only items (both use
+                // that same URL pattern), so this was letting borrow-gated
+                // books through as if they were freely readable. status is
+                // the precise signal now that getReadableBookUrl exposes it.
+                return { w, url: resolved.url, isReadable: resolved.status === 'readable' };
             }));
             const readableOnly = candidates.filter(c => c.isReadable).slice(0, 3);
 
