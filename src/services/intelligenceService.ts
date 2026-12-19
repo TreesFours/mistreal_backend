@@ -7,6 +7,31 @@ import { getWeatherData } from './weatherService';
 import { getDetailedAstroData, getSpaceNews } from './astroService';
 import { getLiveDisasters } from './disasterService';
 import { getOrCreateUserInternal } from '../utils/userResolver';
+import { reverseGeocode } from './geocodingService';
+
+// Real per-user news personalization draws from the SAME NewsAPI key/quota
+// (100/day free tier) that refreshNews()'s own global refresh already
+// spends ~42/day of -- this tracks ONLY the per-location country-tier
+// fetches below, on top of that, so the two together never exceed the
+// real ceiling. Once exhausted for the day, a stale/missing per-location
+// country buffer just falls back to serving the existing global default
+// buffer instead of fetching -- graceful degradation, never a failure.
+const NEWS_COUNTRY_TIER_DAILY_BUDGET = parseInt(process.env.NEWS_COUNTRY_TIER_DAILY_BUDGET || '50', 10);
+const NEWS_COUNTRY_TIER_WINDOW_MS = 24 * 60 * 60 * 1000;
+let countryTierFetchLog: number[] = [];
+const hasCountryTierQuotaRemaining = (): boolean => {
+    const now = Date.now();
+    const windowStart = now - NEWS_COUNTRY_TIER_WINDOW_MS;
+    countryTierFetchLog = countryTierFetchLog.filter((t) => t > windowStart);
+    return countryTierFetchLog.length < NEWS_COUNTRY_TIER_DAILY_BUDGET;
+};
+
+// Personalized local/state/country buffers are refreshed at most this
+// often per location -- news doesn't need to be fresher than this, and
+// the NewsAPI quota genuinely can't support it being fresher anyway.
+const PERSONALIZED_NEWS_TTL_MS = 3 * 60 * 60 * 1000;
+
+const slug = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 
 /**
  * 🛰️ STRATEGIC INTELLIGENCE SERVICE
@@ -27,6 +52,27 @@ export class IntelligenceService {
             }
             const resolvedDeviceId = user?.deviceId || deviceId;
             const resolvedUid = user?.firebaseUid || firebaseUid;
+
+            // Real per-user news personalization — resolves THIS user's own
+            // city/state/country (server-side reverse geocode, not
+            // Android's on-device Geocoder) from their already-stored
+            // lastKnownLat/Lon (set whenever the weather card loads or
+            // location permission is granted — no new client plumbing
+            // needed), then fetches/serves cached per-location tiers.
+            // Falls back to the shared global buffer entirely when a user
+            // has no location on file — see getPersonalizedLocationNews's
+            // own doc comment for the quota/caching design.
+            let personalizedNews: any[] = [];
+            if (user?.lastKnownLat != null && user?.lastKnownLon != null) {
+                try {
+                    const resolved = await reverseGeocode(user.lastKnownLat, user.lastKnownLon);
+                    if (resolved?.country) {
+                        personalizedNews = await this.getPersonalizedLocationNews(resolved.city, resolved.state, resolved.country, resolved.countryCode);
+                    }
+                } catch (e: any) {
+                    logger.warn(`⚠️ News personalization failed, falling back to global buffer: ${e.message}`);
+                }
+            }
 
             // 2. Fetch All Intelligence Buffers (including disasters & markets)
             const [newsBuffer, novelBuffer, wikiBuffer, journalBuffer, astroBuffer, sportsBuffer, disasterBuffer, marketBuffer] = await Promise.all([
@@ -70,7 +116,17 @@ export class IntelligenceService {
 
             // 5. Prepare Categories (Filtering out pinned items so they don't appear twice)
             const limit = fastLoad ? 10 : 25;
-            const news = (newsBuffer?.items || []).filter((i: any) => !pinnedTitles.includes(i.title)).slice(0, limit);
+            // Global buffer still carries world/topic articles (those stay
+            // shared, not personalized — see getPersonalizedLocationNews's
+            // doc comment for why) plus its own default local/country
+            // items for users with no location on file. When this specific
+            // user DOES have personalized local/state/country articles,
+            // those replace the global buffer's local/country items
+            // (never duplicate both) rather than just appending.
+            const globalNewsItems = personalizedNews.length > 0
+                ? (newsBuffer?.items || []).filter((i: any) => i.category !== 'local' && i.category !== 'country')
+                : (newsBuffer?.items || []);
+            const news = [...personalizedNews, ...globalNewsItems].filter((i: any) => !pinnedTitles.includes(i.title)).slice(0, limit);
             const novels = (novelBuffer?.items || []).filter((i: any) => !pinnedTitles.includes(i.title)).slice(0, 5);
             const wikis = (wikiBuffer?.items || []).filter((i: any) => !pinnedTitles.includes(i.title)).slice(0, 5);
             const journals = (journalBuffer?.items || []).filter((i: any) => !pinnedTitles.includes(i.title)).slice(0, 5);
@@ -197,6 +253,132 @@ export class IntelligenceService {
         } catch (e: any) {
             logger.error(`❌ Buffer Replace Error (${category}): ${e.message}`);
         }
+    }
+
+    /**
+     * Real per-user news personalization -- city/state via free Google
+     * News RSS (zero quota cost), country via NewsAPI (quota-limited,
+     * gated by hasCountryTierQuotaRemaining). Each tier is its own
+     * per-location IntelligenceBuffer row (free-text category key, no
+     * schema change needed), shared across every user in that same
+     * city/state/country rather than fetched per-request -- a cache hit
+     * costs nothing. Returns [] for any tier it can't resolve (no
+     * location, or quota exhausted with no existing cache) -- caller
+     * falls back to the global default buffer for that tier, never fails.
+     */
+    private static async getPersonalizedLocationNews(city: string | null, state: string | null, country: string | null, countryCode: string | null): Promise<any[]> {
+        const results: any[] = [];
+        const now = Date.now();
+
+        if (city && country) {
+            const key = `news:local:${slug(city)}_${slug(country)}`;
+            const buffer = await IntelligenceBuffer.findOne({ where: { category: key } });
+            const isStale = !buffer?.lastUpdated || now - new Date(buffer.lastUpdated).getTime() > PERSONALIZED_NEWS_TTL_MS;
+            if (isStale) {
+                try {
+                    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(city)}&hl=en-US&gl=US&ceid=US:en`;
+                    const rssResponse = await axios.get(rssUrl, { timeout: 8000 });
+                    const items = (rssResponse.data || '').match(/<item>[\s\S]*?<\/item>/g) || [];
+                    const localArticles = items.slice(0, 10).map((itemXml: string) => {
+                        const titleMatch = itemXml.match(/<title>([\s\S]*?)<\/title>/);
+                        const linkMatch = itemXml.match(/<link>([\s\S]*?)<\/link>/);
+                        const pubDateMatch = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+                        const sourceMatch = itemXml.match(/<source[\s\S]*?>([\s\S]*?)<\/source>/);
+                        if (!titleMatch || !linkMatch) return null;
+                        return {
+                            title: `[${city}] ${titleMatch[1].replace(/<!\[CDATA\[|\]\]>/g, '').trim()}`,
+                            description: `Local news report for ${city} via ${sourceMatch ? sourceMatch[1].trim() : 'Google News'}.`,
+                            url: linkMatch[1].trim(),
+                            imageUrl: null,
+                            source: sourceMatch ? sourceMatch[1].trim() : 'Google News',
+                            category: 'local',
+                            timestamp: pubDateMatch ? new Date(pubDateMatch[1]).toISOString() : new Date().toISOString()
+                        };
+                    }).filter(Boolean);
+                    await this.replaceBuffer(key, localArticles);
+                    results.push(...localArticles);
+                } catch (e: any) {
+                    logger.warn(`⚠️ Personalized local-news RSS failed for ${city}: ${e.message}`);
+                    if (buffer?.items) results.push(...buffer.items);
+                }
+            } else if (buffer?.items) {
+                results.push(...buffer.items);
+            }
+        }
+
+        if (state && country) {
+            const key = `news:state:${slug(state)}_${slug(country)}`;
+            const buffer = await IntelligenceBuffer.findOne({ where: { category: key } });
+            const isStale = !buffer?.lastUpdated || now - new Date(buffer.lastUpdated).getTime() > PERSONALIZED_NEWS_TTL_MS;
+            if (isStale) {
+                try {
+                    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(state)}&hl=en-US&gl=US&ceid=US:en`;
+                    const rssResponse = await axios.get(rssUrl, { timeout: 8000 });
+                    const items = (rssResponse.data || '').match(/<item>[\s\S]*?<\/item>/g) || [];
+                    const stateArticles = items.slice(0, 10).map((itemXml: string) => {
+                        const titleMatch = itemXml.match(/<title>([\s\S]*?)<\/title>/);
+                        const linkMatch = itemXml.match(/<link>([\s\S]*?)<\/link>/);
+                        const pubDateMatch = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+                        const sourceMatch = itemXml.match(/<source[\s\S]*?>([\s\S]*?)<\/source>/);
+                        if (!titleMatch || !linkMatch) return null;
+                        return {
+                            title: `[${state}] ${titleMatch[1].replace(/<!\[CDATA\[|\]\]>/g, '').trim()}`,
+                            description: `Regional news report for ${state} via ${sourceMatch ? sourceMatch[1].trim() : 'Google News'}.`,
+                            url: linkMatch[1].trim(),
+                            imageUrl: null,
+                            source: sourceMatch ? sourceMatch[1].trim() : 'Google News',
+                            category: 'state',
+                            timestamp: pubDateMatch ? new Date(pubDateMatch[1]).toISOString() : new Date().toISOString()
+                        };
+                    }).filter(Boolean);
+                    await this.replaceBuffer(key, stateArticles);
+                    results.push(...stateArticles);
+                } catch (e: any) {
+                    logger.warn(`⚠️ Personalized state-news RSS failed for ${state}: ${e.message}`);
+                    if (buffer?.items) results.push(...buffer.items);
+                }
+            } else if (buffer?.items) {
+                results.push(...buffer.items);
+            }
+        }
+
+        if (countryCode) {
+            const apiKey = process.env.NEWS_API_KEY;
+            const key = `news:country:${slug(countryCode)}`;
+            const buffer = await IntelligenceBuffer.findOne({ where: { category: key } });
+            const isStale = !buffer?.lastUpdated || now - new Date(buffer.lastUpdated).getTime() > PERSONALIZED_NEWS_TTL_MS;
+            if (isStale && apiKey && hasCountryTierQuotaRemaining()) {
+                try {
+                    countryTierFetchLog.push(now);
+                    const countryRes = await axios.get('https://newsapi.org/v2/top-headlines', {
+                        params: { country: countryCode, category: 'general', apiKey },
+                        timeout: 8000
+                    });
+                    const countryArticles = (countryRes.data?.articles || []).map((a: any) => ({
+                        title: a.title,
+                        description: a.description || 'No description available.',
+                        url: a.url,
+                        imageUrl: a.urlToImage || null,
+                        source: a.source?.name || 'News',
+                        category: 'country',
+                        timestamp: a.publishedAt || new Date().toISOString()
+                    }));
+                    await this.replaceBuffer(key, countryArticles);
+                    results.push(...countryArticles);
+                } catch (e: any) {
+                    logger.warn(`⚠️ Personalized country-news fetch failed for ${countryCode}: ${e.message}`);
+                    if (buffer?.items) results.push(...buffer.items);
+                }
+            } else if (buffer?.items) {
+                // Either still fresh, or stale but quota's exhausted for
+                // today -- serving what's cached (even if stale) beats
+                // nothing, and is still better-targeted than the global
+                // default for a country nobody else happens to be in today.
+                results.push(...buffer.items);
+            }
+        }
+
+        return results;
     }
 
     /**
