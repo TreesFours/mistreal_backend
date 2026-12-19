@@ -21,6 +21,60 @@ const parseIsoDuration = (iso: string | undefined): number | null => {
 // stays short and the refresh cadence stays long (see index.ts's worker).
 const CURATED_QUERIES = ['technology news', 'science explained', 'world travel', 'cooking recipes'];
 
+// Real, user-driven live search (search.list) -- Player's search was
+// previously a free local filter over the curated cache above, which found
+// nothing for anything not already cached. Real search costs real quota
+// (100 units/call) against the SAME shared ~10,000/day app-wide budget the
+// curated refresh above also draws from -- so this tracks total unit spend
+// across BOTH, not a separate pool, and is a shared app-wide cap (not
+// per-device) since the quota itself is app-wide. Same in-memory
+// rolling-window shape as zeroGpuVideoService.ts's daily GPU-second budget.
+const SEARCH_UNIT_COST = 100;
+const DAILY_QUOTA_BUDGET = parseInt(process.env.YOUTUBE_DAILY_QUOTA_BUDGET || '8000', 10); // leaves headroom under the ~10k default for the curated refresh job
+const QUOTA_WINDOW_MS = 24 * 60 * 60 * 1000;
+let searchUsageLog: number[] = [];
+
+const hasSearchQuotaRemaining = (): boolean => {
+    const now = Date.now();
+    const windowStart = now - QUOTA_WINDOW_MS;
+    searchUsageLog = searchUsageLog.filter((t) => t > windowStart);
+    return searchUsageLog.length * SEARCH_UNIT_COST < DAILY_QUOTA_BUDGET;
+};
+
+export interface YoutubeSearchResultItem {
+    videoId: string;
+    title: string;
+    thumbnailUrl?: string;
+    channelTitle?: string;
+}
+
+export const searchYoutubeLive = async (query: string): Promise<{ success: true; items: YoutubeSearchResultItem[] } | { success: false; error: string }> => {
+    const apiKey = process.env.YOUTUBE_API_KEY;
+    if (!apiKey) return { success: false, error: 'YouTube search is not configured on this server.' };
+    if (!hasSearchQuotaRemaining()) {
+        return { success: false, error: 'Live YouTube search has used today\'s quota — try again tomorrow, or search your already-loaded videos.' };
+    }
+    try {
+        searchUsageLog.push(Date.now());
+        const response = await axios.get(`${YOUTUBE_API_BASE}/search`, {
+            params: { part: 'snippet', q: query, type: 'video', maxResults: 15, key: apiKey }
+        });
+        const items: YoutubeSearchResultItem[] = (response.data?.items || [])
+            .filter((item: any) => item.id?.videoId)
+            .map((item: any) => ({
+                videoId: item.id.videoId,
+                title: item.snippet?.title || 'Untitled',
+                thumbnailUrl: item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url,
+                channelTitle: item.snippet?.channelTitle
+            }));
+        return { success: true, items };
+    } catch (e: any) {
+        const message = e.response?.data?.error?.message || e.message;
+        logger.warn(`⚠️ [YouTube] Live search failed for "${query}": ${message}`);
+        return { success: false, error: message };
+    }
+};
+
 export const refreshCuratedVideos = async () => {
     const apiKey = process.env.YOUTUBE_API_KEY;
     if (!apiKey) return; // fail-safe — feature just stays empty, never crashes anything

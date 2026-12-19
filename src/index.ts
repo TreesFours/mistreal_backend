@@ -36,7 +36,8 @@ import { Ad, AdEvent } from './models/adModel'; // same — registration only
 import { sendMonthlyReportEmail } from './utils/mailer';
 import { CommunityPost } from './models/communityModel'; // same — registration only
 import { CachedYoutubeVideo } from './models/youtubeVideoModel'; // same — registration only
-import { refreshCuratedVideos, getCachedVideos } from './services/youtubeService';
+import { refreshCuratedVideos, getCachedVideos, searchYoutubeLive } from './services/youtubeService';
+import { searchPexelsVideos } from './services/pexelsService';
 import { sequelize } from './db';
 import { verifyPurchase } from './services/googlePlayService';
 import socialRoutes from './routes/socialRoutes';
@@ -706,6 +707,31 @@ app.get('/api/feed/youtube', async (req, res) => {
     } catch (e: any) {
         res.status(200).json({ success: false, videos: [], error: e.message });
     }
+});
+
+// Real, live search.list-backed search (costs real shared quota, see
+// youtubeService.ts) -- separate from the free cached listing above.
+app.get('/api/feed/youtube/search', async (req, res) => {
+    const q = req.query.q as string | undefined;
+    if (!q || !q.trim()) {
+        return res.status(400).json({ success: false, items: [], error: 'A search query is required.' });
+    }
+    const result = await searchYoutubeLive(q.trim());
+    if (!result.success) return res.status(200).json({ success: false, items: [], error: result.error });
+    res.json({ success: true, items: result.items });
+});
+
+// Real, licensed, genuinely-downloadable stock video search (Pexels) — the
+// legitimate "search online videos to import into the editor" path, since
+// YouTube never provides a real file. See pexelsService.ts.
+app.get('/api/videos/stock-search', async (req, res) => {
+    const q = req.query.q as string | undefined;
+    if (!q || !q.trim()) {
+        return res.status(400).json({ success: false, items: [], error: 'A search query is required.' });
+    }
+    const result = await searchPexelsVideos(q.trim());
+    if (!result.success) return res.status(200).json({ success: false, items: [], error: result.error });
+    res.json({ success: true, items: result.items });
 });
 
 // 📷 Location photo — best-effort, returns null (not an error) if no photo
