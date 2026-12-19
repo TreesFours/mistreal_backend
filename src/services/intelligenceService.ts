@@ -865,7 +865,15 @@ export class IntelligenceService {
                 if (titleMatch && idMatch) {
                     const title = titleMatch[1].replace(/\n/g, ' ').trim();
                     const summary = summaryMatch ? summaryMatch[1].replace(/\n/g, ' ').trim() : 'ArXiv research paper.';
-                    const url = idMatch[1].trim();
+                    // ArXiv's Atom API returns plain http:// URLs (confirmed
+                    // via its own feed output) -- Android blocks cleartext
+                    // (non-HTTPS) traffic by default since API 28, so every
+                    // journal link was failing to load in-app, every time,
+                    // regardless of the device. ArXiv itself fully supports
+                    // HTTPS at the exact same path, so this is a safe,
+                    // source-level rewrite rather than loosening the app's
+                    // cleartext policy for anything.
+                    const url = idMatch[1].trim().replace(/^http:\/\//, 'https://');
                     const pubDate = publishedMatch ? new Date(publishedMatch[1].trim()).toISOString() : new Date().toISOString();
 
                     journals.push({
